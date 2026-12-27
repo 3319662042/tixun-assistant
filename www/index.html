@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F5">
+  <title>体训助手</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div>
+        <h1 id="pageTitle">三项成绩</h1>
+        <p id="pageSubtitle">100米 · 立定跳远 · 原地推铅球</p>
+      </div>
+      <div class="header-right">
+        <button class="header-save-btn" id="headerSaveBtn" type="button" style="display:none">保存成绩</button>
+        <span class="role-top-btn role-indicator" id="headerRoleBtn" role="status" aria-live="polite" aria-label="当前为教练版">教练版</span>
+        <button class="icon-top-btn" id="headerSettingsBtn" type="button" title="设置（名单与导入导出）" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+        <button class="icon-top-btn" id="headerBackBtn" type="button" title="返回" aria-label="返回" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main id="appMain" class="app-main"></main>
+
+  <nav class="bottom-nav" id="bottomNav" aria-label="主导航"></nav>
+
+  <div id="modalRoot"></div>
+  <div id="selectSheetRoot"></div>
+  <div id="datePickerRoot"></div>
+  <div id="toastRoot"></div>
+  <input type="file" id="hiddenFileInput" style="display:none">
+
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="scoring-data.js"></script>
+  <script src="scoring.js"></script>
+  <script src="school-data.js"></script>
+  <script src="university-data.js"></script>
+  <script src="vendor/pinyin-match.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# 依赖与系统文件
+node_modules/
+.DS_Store
+*.log
+
+# 严禁上传任何签名密钥与密码配置
+keystore/
+*.keystore
+*.jks
+keystore.properties
+android/keystore.properties
+android/local.properties
+
+# Android 构建产物
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+
+# iOS 本地构建产物（源码工程 ios/ 正常纳入版本管理）
+ios/App/build/
+ios/App/Pods/
+ios/App/DerivedData/
+build/
+build-out/
+
+# 临时文件
+tmp/
+*.apk
+
+# 不上传 iOS 工程与相关脚本（保留本地文件）
+ios/
+.github/

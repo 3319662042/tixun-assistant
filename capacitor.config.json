@@ -1,0 +1,15 @@
+{
+  "appId": "com.tixun.assistant",
+  "appName": "体训助手",
+  "webDir": "www",
+  "backgroundColor": "#F5F5F5",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#F5F5F5"
+  },
+  "ios": {
+    "backgroundColor": "#F5F5F5",
+    "contentInset": "never",
+    "allowMixedContent": false
+  }
+}
