@@ -6,7 +6,7 @@
 
 ## 下载安装
 
-- 安卓安装包（APK）：请前往 [Releases 页面](https://github.com/3319662042/tixun-assistant/releases/latest) 下载 `体训助手-v4.5.apk`。
+- 安卓安装包（APK）：请前往 [Releases 页面](https://github.com/3319662042/tixun-assistant/releases/latest) 下载 `tixun-assistant-v4.5.apk`（即「体训助手」v4.5 安卓安装包，GitHub 资产文件名不支持中文故使用英文名，下载后可自行改名为中文）。
 - 完全离线可用，无需注册登录，成绩与名单只保存在手机本地。
 
 ## 核心功能
