@@ -1,10 +1,11 @@
 {
   "name": "tixun-assistant",
-  "version": "1.0.0",
+  "version": "4.5.0",
   "private": true,
   "description": "体训助手 - 三项成绩记录与体育课点名（离线安卓版）",
   "scripts": {
-    "sync": "cap sync android"
+    "sync": "cap sync android",
+    "test": "node test/scoring.test.js && node test/calculator.test.js && node test/import.test.js && node test/group-import.test.js && node test/ui-smoke.test.js && node test/score-v13.test.js && node test/v30.test.js && node test/v45.test.js"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",

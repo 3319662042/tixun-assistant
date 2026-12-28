@@ -144,7 +144,7 @@ $('#detailClose').click();
 
 // 5. 名单页「编辑学生」弹窗内也能通过日历修改成绩
 __goRoster();
-assert($('.bottom-nav').style.display !== 'none' && $$('.bottom-nav .nav-item').length === 4, 'bottom nav stays visible on settings page');
+assert($('.bottom-nav').style.display !== 'none' && $$('.bottom-nav .nav-item').length === 3, 'bottom nav stays visible on settings page');
 $('.stu-edit').click();
 assert($('#editStuCalMount .cal-cell'), 'student edit modal also includes score calendar');
 assert($('#stuFGender') !== null, 'student edit fields still present');

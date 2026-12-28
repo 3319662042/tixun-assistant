@@ -21,7 +21,7 @@ function changeVal(el, v) { el.value = v; el.dispatchEvent(new window.Event('cha
 
 // ============ 1. 布局精简：教练底部 4 tab，名单/导入导出归入设置 ============
 assert(window.localStorage.getItem('tixun_role_v1') === null || window.localStorage.getItem('tixun_role_v1') === 'coach', 'coach is default role for existing users');
-assert($$('.bottom-nav .nav-item').length === 4, 'coach bottom nav has 4 items');
+assert($$('.bottom-nav .nav-item').length === 3 && !$('.bottom-nav [data-tab="calc"]'), 'v4.5 coach bottom nav has 3 items without calc');
 assert(!$('.bottom-nav [data-tab="roster"]') && !$('.bottom-nav [data-tab="data"]'), 'roster & data removed from bottom nav');
 assert($('#headerRoleBtn') && $('#headerSettingsBtn'), 'header has role capsule and settings gear');
 assert($('#headerSaveBtn') !== null, 'header manual save button preserved');
@@ -30,7 +30,7 @@ assert($('#headerSaveBtn') !== null, 'header manual save button preserved');
 $('#headerSettingsBtn').click();
 assert($('#pageTitle').textContent === '设置', 'gear opens settings page');
 assert($('#btnAddStu') && $('#rosterSearch'), 'settings roster tab renders roster controls (#btnAddStu)');
-assert($('.bottom-nav').style.display !== 'none' && $$('.bottom-nav .nav-item').length === 4, 'bottom nav stays visible inside settings');
+assert($('.bottom-nav').style.display !== 'none' && $$('.bottom-nav .nav-item').length === 3, 'bottom nav stays visible inside settings');
 
 // 添加两名不同班级学生
 function addStu(name, gender, group) {
@@ -101,6 +101,9 @@ assert(findOne('新乡学院', '体育教育', '历史类').method === 'culture1
 assert(findOne('郑州升达经贸管理学院', '社会体育', '历史类').min === 515.7, 'Shengda 515.7 verified from HD image');
 assert(findOne('河南体育学院', '体育教育', '物理类').method === 'pro5', '河南体育学院 文过专排');
 
+$('[data-tab="me"]').click();
+$('[data-setrole="student"]').click();
+assert($('[data-tab="calc"]'), 'student role exposes calc tab for library');
 $('[data-tab="calc"]').click();
 $('[data-csub="library"]').click();
 inputVal($('#libSearch'), 'jldx');
@@ -200,6 +203,6 @@ assert($('#calcCulture').value === '430' && $('#calcS100').value === '12', 'calc
 $('[data-tab="me"]').click();
 assert($('#myEditProfileBtn') && $('#myGoData'), 'student My page shows profile & data backup');
 $('[data-setrole="coach"]').click();
-assert($$('.bottom-nav .nav-item').length === 4 && $('#pageTitle').textContent === '三项成绩', 'switched back to coach interface');
+assert($$('.bottom-nav .nav-item').length === 3 && !$('.bottom-nav [data-tab="calc"]') && $('#pageTitle').textContent === '三项成绩', 'switched back to coach interface (3 tabs, no calc)');
 
 console.log('v3.0 all-in-one verification tests passed.');

@@ -406,6 +406,15 @@
   const SELF_CULT_KEY = 'tixun_self_culture_v1';
   function lsGetJSON(k, def) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? def : v; } catch (e) { return def; } }
   function lsSetJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  const ATT_GROUP_KEY = 'tixun_att_group_v1';
+  function loadAttGroup() { try { const v = localStorage.getItem(ATT_GROUP_KEY); return v ? v : '__ALL__'; } catch (e) { return '__ALL__'; } }
+  function saveAttGroup() { try { localStorage.setItem(ATT_GROUP_KEY, ui.attGroup || '__ALL__'); } catch (e) {} }
+  function sanitizeAttGroup(g) {
+    const v = g || '__ALL__';
+    if (v === '__ALL__') return '__ALL__';
+    if (v === '__NONE__') return db.students.some(st => !st.group) ? '__NONE__' : '__ALL__';
+    return groupsList().indexOf(v) >= 0 ? v : '__ALL__';
+  }
   function loadRole() { try { return localStorage.getItem(ROLE_KEY) === 'student' ? 'student' : 'coach'; } catch (e) { return 'coach'; } }
   function loadProfile() { return Object.assign({ name: '', gender: '男', school: '', className: '', track: '物理类' }, lsGetJSON(PROFILE_KEY, {})); }
   function loadSelfSports() { const a = lsGetJSON(SELF_SPORTS_KEY, []); return Array.isArray(a) ? a : []; }
@@ -433,7 +442,7 @@
     histSort: 'totalDesc',
     histSearch: '',
     attDate: todayStr(),
-    attGroup: '__ALL__',
+    attGroup: loadAttGroup(),
     attFilter: '全部',
     attSearch: '',
     rosterGroup: '__ALL__',
@@ -563,7 +572,7 @@
     if (ui.role === 'student') {
       return [['stuHome', '我的档案'], ['calc', '算分'], ['me', '我的']];
     }
-    return [['scores', '成绩'], ['attendance', '点名'], ['calc', '算分'], ['me', '我的']];
+    return [['scores', '成绩'], ['attendance', '点名'], ['me', '我的']];
   }
 
   let navLastIndex = -1;
@@ -622,7 +631,7 @@
         const dir = activeIndex > prevIndex ? 1 : -1;
         const lead = dir > 0 ? 'right' : 'left';
         const trail = dir > 0 ? 'left' : 'right';
-        requestAnimationFrame(() => {
+        (window.requestAnimationFrame || ((fn) => setTimeout(fn, 0)))(() => {
           pill.style.transition = lead + ' .24s cubic-bezier(.5,0,.2,1), ' + trail + ' .48s cubic-bezier(.34,1.56,.64,1) .07s';
           apply(to);
         });
@@ -789,6 +798,10 @@
     const ae = document.activeElement;
     if (ae && ae.blur && isTextInput(ae)) { try { ae.blur(); } catch (e) {} }
     document.body.classList.remove('kb-open');
+    if (tab === 'calc' && ui.role !== 'student') {
+      toast('体育算法算分仅在学生版开放，可在「我的」切换到学生版使用');
+      tab = 'scores';
+    }
     const wasInSettings = inSettingsPage();
     // 兼容旧跳转：名单与数据统一归到「我的 -> 设置」
     if (tab === 'roster' || tab === 'data') {
@@ -805,6 +818,7 @@
   }
 
   function render() {
+    if (ui.role !== 'student' && ui.tab === 'calc') { ui.tab = 'scores'; ui.meSub = 'main'; }
     if (ui.tab === 'roster' || ui.tab === 'data') {
       ui.settingsTab = ui.tab;
       ui.tab = 'me'; ui.meSub = 'settings';
@@ -1644,6 +1658,8 @@
 
   // ---------- 点名模块 ----------
   function renderAttendance(main) {
+    ui.attGroup = sanitizeAttGroup(ui.attGroup);
+    saveAttGroup();
     main.innerHTML =
       '<div class="card">' +
         '<div style="margin-bottom:10px"><label class="field-label">上课日期</label><input type="date" id="attDate" value="' + esc(ui.attDate) + '"></div>' +
@@ -1661,7 +1677,7 @@
       '<div id="attRows"></div>';
 
     $('#attDate').onchange = e => { ui.attDate = e.target.value || todayStr(); render(); };
-    $('#attGroup').onchange = e => { ui.attGroup = e.target.value; render(); };
+    $('#attGroup').onchange = e => { ui.attGroup = sanitizeAttGroup(e.target.value); saveAttGroup(); render(); };
     $('#attSearch').oninput = e => { ui.attSearch = e.target.value; renderAttRowsOnly(); };
     $('#attAllPresent').onclick = async () => {
       const list = filterByGroup(db.students, ui.attGroup);
@@ -1927,6 +1943,7 @@
         let cnt = 0;
         db.students.forEach(s => { if (s.group === oldName) { s.group = newName; cnt++; } });
         ['rosterGroup', 'entryGroup', 'attGroup', 'histGroup'].forEach(k => { if (ui[k] === oldName) ui[k] = newName; });
+        saveAttGroup();
         saveDB(); closeModal(); toast('已将「' + oldName + '」改名为「' + newName + '」（' + cnt + '人）'); render();
       };
 
@@ -1942,6 +1959,7 @@
 
   // ---------- 体育综合分计算器与目标提分模块 ----------
   function renderCalculator(main) {
+    if (ui.role !== 'student') { ui.tab = 'scores'; ui.meSub = 'main'; render(); return; }
     const c = ui.calc;
     if (!['quick', 'library', 'target'].includes(c.subTab)) c.subTab = 'quick';
     main.innerHTML =
@@ -3563,9 +3581,9 @@
           '<div class="ro-desc">点名考勤、三项成绩录入、名单管理</div></button>' +
         '<button type="button" class="role-opt' + (ui.role === 'student' ? ' on' : '') + '" data-setrole="student">' +
           '<div class="ro-top"><span>学生界面</span><span class="ro-check">✓</span></div>' +
-          '<div class="ro-desc">个人档案、三项与文化、目标建议</div></button>' +
+          '<div class="ro-desc">个人档案、三项与文化、体育算分器、目标建议</div></button>' +
       '</div>' +
-      '<p class="hint" style="margin:8px 0 0">教练与学生共用一台手机时可随时切换，两类数据分开保存互不影响；也可直接点顶部右上角的角色胶囊切换。</p>' +
+      '<p class="hint" style="margin:8px 0 0">教练与学生共用一台手机时可随时切换，两类数据分开保存互不影响。教练端不含算法算分器，需要算分时切到学生版使用。</p>' +
     '</div>';
   }
 
@@ -3587,13 +3605,12 @@
             '<div class="kpi-box k-purple"><div class="k-val">' + groups.length + '</div><div class="k-lbl">班级 / 分组数</div></div>' +
             '<div class="kpi-box ' + (doneCnt >= groupList.length && groupList.length > 0 ? 'k-green' : 'k-amber') + '"><div class="k-val">' + doneCnt + '/' + groupList.length + '</div><div class="k-lbl">今日已点名</div></div>' +
           '</div>' +
-          '<div class="set-row" style="cursor:default;padding-bottom:2px;border:none"><div class="set-sub" style="margin:0">班级、学生名单和 Excel 导入导出已统一收进「设置」，底部只保留最常用的 4 个功能。</div></div>' +
+          '<div class="set-row" style="cursor:default;padding-bottom:2px;border:none"><div class="set-sub" style="margin:0">班级、学生名单和 Excel 导入导出已统一收进「设置」。底部只保留成绩、点名、我的 3 个核心入口；算分功能请切换到学生版使用。</div></div>' +
         '</div>' +
         '<div class="card">' +
           '<div class="card-title">快捷工作入口</div>' +
           setRowHTML('', ROW_ICONS.edit, '三项成绩录入', '输入自动查表算分 · 日历查历史 · 随时保存', 'id="myGoScores"') +
-          setRowHTML('s-green', ROW_ICONS.check, '体育课点名', '手动点选出勤 · 未点人数提醒 · 导出点名表', 'id="myGoAtt"') +
-          setRowHTML('s-purple', ROW_ICONS.calc, '体育分数计算器', '5 种官方算法 · 本专科省控线 · 目标提分方案', 'id="myGoCalc"') +
+          setRowHTML('s-green', ROW_ICONS.check, '体育课点名', '手动点选出勤 · 固定记忆所选班级 · 导出点名表', 'id="myGoAtt"') +
         '</div>';
     } else {
       const p = loadProfile();
@@ -3630,7 +3647,7 @@
           setRowHTML('s-amber', ROW_ICONS.data, '数据导入、导出与备份', 'Excel 导入成绩/名单 · 导出 Excel · 备份与恢复', 'id="myGoData"')
         : setRowHTML('s-amber', ROW_ICONS.data, '数据备份与恢复', '教练名单库备份恢复（个人档案存在本机本地存储）', 'id="myGoData"')) +
       setRowHTML('s-dark', ROW_ICONS.settings, '全部设置', '名单、导入导出、版本与院校收录说明', 'id="myGoSettings"') +
-      setRowHTML('s-purple', ROW_ICONS.info, '关于体训助手 v4.3', '功能说明 · 5 种算法速查 · 分数线来源口径', 'id="myGoAbout"') +
+      setRowHTML('s-purple', ROW_ICONS.info, '关于体训助手 v4.5', '功能说明 · 5 种算法速查 · 分数线来源口径', 'id="myGoAbout"') +
     '</div>';
 
     main.innerHTML = html;
@@ -3653,7 +3670,7 @@
   function renderSettingsPage(main) {
     main.innerHTML =
       '<div class="btn-bar" style="margin-bottom:10px"><button type="button" class="btn btn-sm btn-light" id="btnBackFromSettings">‹ 返回我的</button>' +
-      '<span class="small" style="margin-left:4px">当前版本 v4.3</span></div>' +
+      '<span class="small" style="margin-left:4px">当前版本 v4.5</span></div>' +
       '<div class="seg-tabs">' +
         '<button type="button" id="setTabRoster" data-subtab="roster" class="' + (ui.settingsTab === 'roster' ? 'on' : '') + '">名单管理</button>' +
         '<button type="button" id="setTabData" data-subtab="data" class="' + (ui.settingsTab === 'data' ? 'on' : '') + '">导入与备份</button>' +
@@ -3718,7 +3735,7 @@
         const dir = newIdx > prevIdx ? 1 : -1;
         const lead = dir > 0 ? 'right' : 'left';
         const trail = dir > 0 ? 'left' : 'right';
-        requestAnimationFrame(() => {
+        (window.requestAnimationFrame || ((fn) => setTimeout(fn, 0)))(() => {
           ink.style.transition = lead + ' .22s cubic-bezier(.5,0,.2,1), ' + trail + ' .46s cubic-bezier(.34,1.56,.64,1) .07s';
           setInk(to);
         });
@@ -3739,8 +3756,8 @@
     const lineCnt = refs.filter(r => !r.custom && r.method && r.min != null).length;
     wrap.innerHTML =
       '<div class="card">' +
-        '<div class="card-title">体训助手 v4.3</div>' +
-        '<div class="d-callout d-info"><div class="d-ico">★</div><div class="d-body"><b>v4.3 更新：</b>所有弹窗、日期日历、下拉选择弹层都可用系统返回键逐层关闭并留在当前页面，不再直接退回桌面；连续弹窗、嵌套弹层和设置页返回也同步处理。<br><b>v4.2 更新：</b>全部搜索支持拼音 / 首字母；所有日期界面统一为只读日期 + 应用内月历选择（不再使用系统日期弹窗）；全国院校库扩展到全国 31 个省级行政区、' + esc(natTotal) + ' 所普通高校名录（补充学校、城市、层次与 985/211/双一流标签；没有投档线数据的院校明确标注且不编造分数，支持自助补充）。<br><b>v4.1 更新：</b>顶部只显示当前「教练版 / 学生版」，不再可点切换（切换请到「我的」页）；重做三项成绩输入格；修复算分算法小格选中后文字不可见；测试日期关闭系统原生日期选择，仅使用应用内日历；班级/组别及所有下拉选择改为应用内底部弹窗。<br><b>v4.0 更新：</b>全新黑白视觉，顶部融入背景；应用图标改为 X 风格白色 S；移除点名红色提醒角标；底部导航、设置标签、按钮与弹窗加入粘滞拉伸、下划线滑动、果冻回弹与涟漪等动效。<br><b>v3.1 修复：</b>设置页按系统返回键会返回「我的」页面，不再直接退出应用；设置页内有弹窗时先关闭弹窗。<br><b>v3.0 更新：</b><b>① 布局精简</b>——名单管理与导入导出统一归入「我的 → 设置」（右上角齿轮可直达）；<b>② 教练/学生双界面</b>——「我的」页面切换，学生端含个人资料、本人三项与文化成绩、目标改善建议和算分器；<b>③ DawnUI 视觉标识</b>——关键提醒采用左侧粗色条提示框、描边胶囊徽标、呼吸状态点、进度连线与大数字指标卡，漏看关键信息更少；<b>④ 院校库全量化</b>；<b>⑤ 黑白运动图标</b>——冲刺奔跑人形融入田径弯道。</div></div>' +
+        '<div class="card-title">体训助手 v4.5</div>' +
+        '<div class="d-callout d-info"><div class="d-ico">★</div><div class="d-body"><b>v4.5 更新：</b>① 应用图标升级为飘逸书法飘带运动 S（黑白风格）；② 教练界面去除「算分」算法模块（底部改为成绩/点名/我的 3 个入口，我的页也不再放入口），算分与学生专属提分计划只在学生版开放；③ 点名界面选中的班级自动固定并永久记忆，重启软件、切换页面后依然停留在该班级，班级重命名也会自动跟随。<br><b>v4.3 更新：</b>所有弹窗、日期日历、下拉选择弹层都可用系统返回键逐层关闭并留在当前页面，不再直接退回桌面；连续弹窗、嵌套弹层和设置页返回也同步处理。<br><b>v4.2 更新：</b>全部搜索支持拼音 / 首字母；所有日期界面统一为只读日期 + 应用内月历选择（不再使用系统日期弹窗）；全国院校库扩展到全国 31 个省级行政区、' + esc(natTotal) + ' 所普通高校名录（补充学校、城市、层次与 985/211/双一流标签；没有投档线数据的院校明确标注且不编造分数，支持自助补充）。<br><b>v4.1 更新：</b>顶部只显示当前「教练版 / 学生版」，不再可点切换（切换请到「我的」页）；重做三项成绩输入格；修复算分算法小格选中后文字不可见；测试日期关闭系统原生日期选择，仅使用应用内日历；班级/组别及所有下拉选择改为应用内底部弹窗。<br><b>v4.0 更新：</b>全新黑白视觉，顶部融入背景；应用图标改为 X 风格白色 S；移除点名红色提醒角标；底部导航、设置标签、按钮与弹窗加入粘滞拉伸、下划线滑动、果冻回弹与涟漪等动效。<br><b>v3.1 修复：</b>设置页按系统返回键会返回「我的」页面，不再直接退出应用；设置页内有弹窗时先关闭弹窗。<br><b>v3.0 更新：</b><b>① 布局精简</b>——名单管理与导入导出统一归入「我的 → 设置」（右上角齿轮可直达）；<b>② 教练/学生双界面</b>——「我的」页面切换，学生端含个人资料、本人三项与文化成绩、目标改善建议和算分器；<b>③ DawnUI 视觉标识</b>——关键提醒采用左侧粗色条提示框、描边胶囊徽标、呼吸状态点、进度连线与大数字指标卡，漏看关键信息更少；<b>④ 院校库全量化</b>；<b>⑤ 黑白运动图标</b>——冲刺奔跑人形融入田径弯道。</div></div>' +
       '</div>' +
       '<div class="card">' +
         '<div class="card-title">院校库收录口径（务必知悉）</div>' +

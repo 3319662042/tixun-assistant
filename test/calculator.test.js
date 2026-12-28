@@ -19,7 +19,12 @@ function assert(cond, msg) { if (!cond) { console.error('CALC TEST FAIL:', msg);
 function inputVal(el, v) { el.value = v; el.dispatchEvent(new window.Event('input', { bubbles: true })); }
 function changeVal(el, v) { el.value = v; el.dispatchEvent(new window.Event('change', { bubbles: true })); }
 
-assert($$('.nav-item').length === 4, 'coach bottom nav has 4 items (roster/data moved to settings)');
+assert($$('.nav-item').length === 3, 'v4.5 coach bottom nav has 3 items (scores/attendance/me)');
+assert(!$('[data-tab="calc"]'), 'coach bottom nav hides calculator');
+$('[data-tab="me"]').click();
+assert(!$('#myGoCalc'), 'coach My page hides calculator entry');
+$('[data-setrole="student"]').click();
+assert($$('.nav-item').length === 3 && $('[data-tab="calc"]'), 'student bottom nav has 我的档案/算分/我的');
 $('[data-tab="calc"]').click();
 assert($('#pageTitle').textContent === '体育算分与目标计划', 'calculator page title updated');
 
