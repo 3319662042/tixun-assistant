@@ -12,7 +12,7 @@ window.URL.createObjectURL = () => 'blob:test';
 window.URL.revokeObjectURL = () => {};
 window.HTMLAnchorElement.prototype.click = function () {};
 
-['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
+['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'policy2028-data.js', 'policy2028.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
   window.eval(fs.readFileSync(path.join(www, f), 'utf8'));
 });
 

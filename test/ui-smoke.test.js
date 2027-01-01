@@ -11,7 +11,7 @@ window.URL.createObjectURL = () => 'blob:test';
 window.URL.revokeObjectURL = () => {};
 window.HTMLAnchorElement.prototype.click = function () {};
 
-['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
+['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'policy2028-data.js', 'policy2028.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
   window.eval(fs.readFileSync(path.join(www, f), 'utf8'));
 });
 
@@ -52,10 +52,15 @@ $$('.score-val', card).forEach(i => {
   i.value = i.dataset.field === 's100' ? '12.1' : i.dataset.field === 'jump' ? '2.65' : '10.2';
   i.dispatchEvent(new window.Event('input', { bubbles: true }));
 });
-assert(card.querySelector('.score-pill').textContent.includes('114'), 'total 114 shown in card, got ' + card.querySelector('.score-pill').textContent);
+const spInp = card.querySelector('.special-val-input');
+assert(spInp, 'special score input rendered in 2028 entry card');
+spInp.value = '24.5';
+spInp.dispatchEvent(new window.Event('input', { bubbles: true }));
+const exp28 = window.Policy2028.calc2028({ s100: 12.1, jump: 2.65, shot: 10.2, specialKey: 't200', specialVal: 24.5 }, '男');
+assert(card.querySelector('.score-pill').textContent.includes(String(exp28.total)), '2028 total shown in card, got ' + card.querySelector('.score-pill').textContent);
 $('#btnManualSave').click();
 db = JSON.parse(window.localStorage.getItem('tixun_assistant_db_v1'));
-assert(db.scores.length === 1 && db.scores[0].total === 114, 'score saved with total 114, got ' + JSON.stringify(db.scores));
+assert(db.scores.length === 1 && db.scores[0].total === exp28.total && db.scores[0].standard === '2028' && db.scores[0].specialScore != null, 'score saved with 2028 total & special: ' + JSON.stringify(db.scores));
 
 // 点名：初始未点（无绿色）-> 点出勤变绿并落盘 -> 再点一次取消回到未点 -> 标缺勤
 $('[data-tab="attendance"]').click();
@@ -94,7 +99,7 @@ assert($$('#attRows .att-item').length === 1 && !$('#attRows').textContent.inclu
 $('[data-tab="scores"]').click();
 $('[data-smode="history"]').click();
 assert($('#histList').textContent.includes('张三'), 'history list shows 张三');
-assert($('#histList').textContent.includes('114'), 'history shows total 114');
+assert($('#histList').textContent.includes(String(exp28.total)), 'history shows 2028 total ' + exp28.total);
 
 // 数据页与评分标准展开
 __goData();

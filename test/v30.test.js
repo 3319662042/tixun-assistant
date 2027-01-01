@@ -9,7 +9,7 @@ const { window } = dom;
 window.scrollTo = () => {};
 window.HTMLElement.prototype.scrollTo = function (opts) { this.scrollTop = (opts && opts.top) || 0; };
 
-['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
+['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'policy2028-data.js', 'policy2028.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'].forEach(f => {
   window.eval(fs.readFileSync(path.join(www, f), 'utf8'));
 });
 
@@ -101,108 +101,61 @@ assert(findOne('新乡学院', '体育教育', '历史类').method === 'culture1
 assert(findOne('郑州升达经贸管理学院', '社会体育', '历史类').min === 515.7, 'Shengda 515.7 verified from HD image');
 assert(findOne('河南体育学院', '体育教育', '物理类').method === 'pro5', '河南体育学院 文过专排');
 
+// ============ 3~5. 2028版学生界面：只保留个人档案 / 记录分数 / 文化分数，无算法与推荐学校 ============
 $('[data-tab="me"]').click();
 $('[data-setrole="student"]').click();
-assert($('[data-tab="calc"]'), 'student role exposes calc tab for library');
-$('[data-tab="calc"]').click();
-$('[data-csub="library"]').click();
-inputVal($('#libSearch'), 'jldx');
-assert($('#libListWrap').textContent.includes('吉林大学') && $('#libListWrap').textContent.includes('院校名录') && $('#libListWrap').textContent.includes('暂无投档线'), 'pinyin search finds nationwide directory entry 吉林大学');
-inputVal($('#libSearch'), '');
-changeVal($('#libBatch'), '专科');
-$('[data-ltag="hn"]').click(); // 切到河南高校并保留批次？chip 点击会 render()，批次保留在 ui.calc.libBatch
-assert($('#libBatch').value === '专科', 'batch filter persists after chip click');
-const zkCards = $$('#libListWrap .lib-batch-tag');
-assert(zkCards.length > 0 && zkCards.every(b => b.textContent.trim() === '专科批'), 'library batch cards all show purple 专科批 badge');
-changeVal($('#libTrack'), 'all');
-inputVal($('#libSearch'), '郑州体育职业学院');
-assert($('#libListWrap').textContent.includes('339.5') && $('#libListWrap').textContent.includes('353.5'), 'Zhengzhou Sports Vocational lines 339.5 & 353.5 searchable');
-assert($('#libListWrap').textContent.includes('专科批'), 'batch tag text rendered');
-
-// ============ 4. 专科目标用专科省控线而非本科线 ============
-changeVal($('#libSearch'), '');
-inputVal($('#libSearch'), '郑州工程技术学院');
-// 清除专业方向限制选择含 519.5 物理 体育教育那条
-changeVal($('#libTrack'), '物理类');
-const zkTargetBtn = $$('[data-libtarget]').find(b => {
-  const card = b.closest('.school-item');
-  return card && card.textContent.includes('郑州工程技术学院') && card.textContent.includes('519.5');
-});
-assert(zkTargetBtn, 'found ZZET 专科 519.5 card');
-zkTargetBtn.click(); // 自动跳到目标与提分 tab
-assert($('#targetBannerWrap').textContent.includes('专科批'), 'target banner shows 专科批 badge');
-inputVal($('#tCult'), '300'); // 专科线179能过、本科线356过不了 -> 检验是否错用本科线
-inputVal($('#tS100'), '12.4');
-inputVal($('#tJump'), '2.70');
-inputVal($('#tShot'), '10.4');
-assert(!$('#targetDynamicWrap').textContent.includes('省控线硬门槛'), 'specialty target uses 179/92 专科 cutoff (not 本科 356)');
-inputVal($('#tCult'), '120'); // 低于179 -> 应触发专科未过线警告
-assert($('#targetDynamicWrap').textContent.includes('专科') && $('#targetDynamicWrap').textContent.includes('179'), 'failing 179 specialty culture line is alerted');
-
-// ============ 5. 双角色：学生界面（资料、三项、文化、目标建议、计算器） ============
-$('[data-tab="me"]').click(); // 学生当前不可见 me？学生 tab 含 me，但当前还是 coach -> 点我的进我的页
-$('[data-setrole="student"]').click();
 assert(window.localStorage.getItem('tixun_role_v1') === 'student', 'role persisted to localStorage');
-assert($$('.bottom-nav .nav-item').length === 3, 'student bottom nav has 3 items');
-assert($('[data-tab="stuHome"]') && $('[data-tab="calc"]') && $('[data-tab="me"]'), 'student nav has 我的档案/算分/我的');
-assert($('#pageTitle').textContent === '我的训练档案', 'student lands on training profile home');
+assert($$('.bottom-nav .nav-item').length === 4, 'student bottom nav has 4 items');
+assert($('[data-tab="stuProfile"]') && $('[data-tab="stuSports"]') && $('[data-tab="stuCult"]') && $('[data-tab="me"]'), 'student nav has 个人档案/记录分数/文化分数/我的');
+assert(!$('[data-tab="calc"]') && !$('[data-tab="stuHome"]'), 'student nav has no calc or legacy stuHome tab');
+assert($('#pageTitle').textContent === '个人档案', 'student lands on 个人档案 page');
+assert(!$('#stuTargetAdviceCard') && !$('#stuGoCalcBtn') && !$('#stuHomeTargetSel') && !$('#stuGoCalcBtn'), 'no target school advice or calculator card on profile');
 assert($('#headerRoleBtn').textContent === '学生版', 'header role indicator shows 学生版');
 
-// 完善个人资料
+// 个人资料（含主练专项）
 $('#stuEditProfileBtn').click();
 inputVal($('#pfName'), '李明');
 changeVal($('#pfGender'), '男');
 inputVal($('#pfSchool'), '安阳二中');
 inputVal($('#pfClass'), '高三1班');
+changeVal($('#pfSpecial'), 't200');
 $('#pfSave').click();
 assert(!$('#pfName'), 'profile modal closed after save');
 assert($('#appMain').textContent.includes('李明') && $('#appMain').textContent.includes('安阳二中'), 'profile name & school shown on card');
-assert(JSON.parse(window.localStorage.getItem('tixun_student_profile_v1')).name === '李明', 'profile persisted');
+const profAfter = JSON.parse(window.localStorage.getItem('tixun_student_profile_v1'));
+assert(profAfter.name === '李明' && profAfter.specialEvent === 't200', 'profile persisted with specialEvent');
 
-// 录入本人三项（独立于教练名单库）
+// 记录分数页：录入本人三项+专项
+$('[data-tab="stuSports"]').click();
+assert($('#selfSpS100') && $('#selfSpSpecialKey') && $('#selfSpSpecialVal'), 'record page has quality & special inputs');
 inputVal($('#selfSpS100'), '12.0');
 inputVal($('#selfSpJump'), '2.70');
 inputVal($('#selfSpShot'), '11.0');
-assert($('#selfSpPreview').textContent.includes('专业总分'), 'live sports score preview updates');
+inputVal($('#selfSpSpecialVal'), '24.5');
+assert($('#selfSpPreview').textContent.includes('总分') && $('#selfSpPreview').textContent.includes('300'), 'live 2028 sports score preview updates');
 $('#selfSpSaveBtn').click();
 const selfSpSaved = JSON.parse(window.localStorage.getItem('tixun_self_sports_v1'));
-assert(selfSpSaved.length === 1 && selfSpSaved[0].s100 === 12 && selfSpSaved[0].total > 0, 'self sports saved with computed total');
+assert(selfSpSaved.length === 1 && selfSpSaved[0].s100 === 12 && selfSpSaved[0].total > 0 && selfSpSaved[0].standard === '2028' && selfSpSaved[0].specialScore != null, 'self sports saved with 2028 total & special');
 assert($('#appMain').querySelectorAll('[data-spday]').length >= 28, 'self score month calendar rendered');
 assert($('#appMain').querySelectorAll('.self-hist-row').length >= 1, 'self sports history row rendered');
+assert(!$('#stuGoCalcBtn') && !$('#calcMainScore'), 'record page has NO calculator');
 
-// 录入本人文化成绩
+// 文化分数页：录入文化成绩
+$('[data-tab="stuCult"]').click();
 inputVal($('#selfCuLabel'), '高三二模');
 inputVal($('#selfCuScore'), '430');
 $('#selfCuSaveBtn').click();
 assert(JSON.parse(window.localStorage.getItem('tixun_self_culture_v1')).length === 1, 'self culture saved');
-assert($('#stuTargetAdviceCard').textContent.includes('需提升') && $$('#stuTargetAdviceCard .goal-item-card').length === 3, 'target improvement advice (culture/pro gain + 3 event split) auto generated');
-
-// 学生主页下拉直接切换目标院校（选河南大学）
-const targetOpts = Array.from($('#stuHomeTargetSel').options).map(o => o.value);
-assert(targetOpts.length > 40, 'student target dropdown grouped options present, got ' + targetOpts.length);
-const hnuOpt = $$('#stuHomeTargetSel option').find(o => o.value.indexOf('河南大学||') === 0);
-assert(hnuOpt, 'Henan University option found in student target dropdown');
-$('#stuHomeTargetSel').value = hnuOpt.value;
-$('#stuHomeTargetSel').dispatchEvent(new window.Event('change'));
-assert($('#stuTargetAdviceCard').textContent.includes('河南大学'), 'student home target advice switches to selected university');
+assert(!$('#selfSpS100') && !$('#calcMainScore') && !$('#stuTargetAdviceCard'), 'culture page has only culture feature');
 
 // 教练名单库没有被学生个人成绩污染
 const coachDB = JSON.parse(window.localStorage.getItem('tixun_assistant_db_v1'));
 assert(coachDB.students.length === 2 && coachDB.scores.length === 1, 'coach roster & scores isolated from student self records');
 
-// 学生界面保留计算器并可一键带入
-$('[data-tab="calc"]').click();
-const qSub = $('[data-csub="quick"]'); if (qSub) qSub.click();
-assert($('#calcMainScore') && $('#calcResultWrap'), 'student calculator renders');
-const fillSelf = $('#calcFillSelfBtn');
-assert(fillSelf, 'student-only button to import self profile scores in calculator');
-fillSelf.click();
-assert($('#calcCulture').value === '430' && $('#calcS100').value === '12', 'calculator filled with student self culture & 100m');
-
 // 学生「我的」页可切回教练界面
 $('[data-tab="me"]').click();
 assert($('#myEditProfileBtn') && $('#myGoData'), 'student My page shows profile & data backup');
 $('[data-setrole="coach"]').click();
-assert($$('.bottom-nav .nav-item').length === 3 && !$('.bottom-nav [data-tab="calc"]') && $('#pageTitle').textContent === '三项成绩', 'switched back to coach interface (3 tabs, no calc)');
+assert($$('.bottom-nav .nav-item').length === 3 && !$('.bottom-nav [data-tab="calc"]') && $('#pageTitle').textContent === '体育成绩', 'switched back to coach interface (3 tabs, no calc)');
 
-console.log('v3.0 all-in-one verification tests passed.');
+console.log('v3.0 all-in-one verification tests passed (v4.7 student simplified UI).');

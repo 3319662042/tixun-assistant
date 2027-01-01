@@ -5,7 +5,7 @@ const { JSDOM } = require('jsdom');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'www', 'index.html'), 'utf8');
-const SCRIPTS = ['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'];
+const SCRIPTS = ['vendor/xlsx.full.min.js', 'scoring-data.js', 'scoring.js', 'policy2028-data.js', 'policy2028.js', 'school-data.js', 'university-data.js', 'vendor/pinyin-match.js', 'app.js'];
 
 function boot(seedStorage) {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://localhost/' });
@@ -40,23 +40,22 @@ setTimeout(() => {
 
     $1('#bottomNav [data-tab="me"]').click();
     assert(!$1('#myGoCalc') && !d1.querySelector('#myGoCalc'), 'coach My page has no 体育分数计算器 entry row');
-    assert(d1.querySelector('#appMain').textContent.includes('算分功能请切换到学生版使用'), 'coach overview explains calculator is in student mode');
+    assert(d1.querySelector('#appMain').textContent.includes('2028新政策'), 'coach overview explains 2028 3+1 policy');
 
-    // 学生端完整保留算分器（5种算法、院校库、目标计划）
+    // v4.7：学生端同样移除算法与院校推荐，仅保留个人档案/记录分数/文化分数/我的
     $1('[data-setrole="student"]').click();
     assert(w1.localStorage.getItem('tixun_role_v1') === 'student', 'student role persisted');
-    assert($1('#bottomNav [data-tab="calc"]'), 'student bottom nav HAS 算分');
-    $1('#bottomNav [data-tab="calc"]').click();
-    assert($1('#calcResultWrap') && d1.querySelectorAll('[data-calalgo]').length === 5, 'student calculator renders with all 5 algorithms');
-    $1('[data-csub="library"]').click();
-    assert($1('#libListWrap') && $1('#libListWrap').textContent.length > 50, 'student calculator keeps 院校库');
-    $1('[data-csub="target"]').click();
-    assert($1('#targetBannerWrap'), 'student calculator keeps 目标与提分');
+    assert(!$1('#bottomNav [data-tab="calc"]') && !d1.querySelector('#stuGoCalcBtn'), 'student bottom nav has NO 算分');
+    assert($1('#bottomNav [data-tab="stuProfile"]') && $1('#bottomNav [data-tab="stuSports"]') && $1('#bottomNav [data-tab="stuCult"]'), 'student tabs are 个人档案/记录分数/文化分数');
+    assert(!d1.querySelector('#stuTargetAdviceCard') && !d1.querySelector('#stuHomeTargetSel'), 'student profile has NO school recommendation card');
+    $1('#bottomNav [data-tab="stuSports"]').click();
+    assert(!d1.querySelector('#calcMainScore') && !d1.querySelector('#stuTargetAdviceCard'), 'student record page has no calculator');
+    $1('#bottomNav [data-tab="stuCult"]').click();
+    assert(!!$1('#selfCuSaveBtn') && !d1.querySelector('#calcMainScore'), 'student culture page renders cleanly');
 
-    // 从学生算分页切回教练版 -> 自动落在成绩页，绝不留算分页；教练界面任何入口都点不出算分器
     $1('[data-tab="me"]').click();
     $1('[data-setrole="coach"]').click();
-    assert($1('#headerRoleBtn').textContent === '教练版' && !$1('#calcMainScore'), 'switch back to coach immediately leaves calculator');
+    assert($1('#headerRoleBtn').textContent === '教练版' && !$1('#calcMainScore'), 'switch back to coach lands cleanly on coach interface');
 
     // ============ 2. 点名班级固定记忆 ============
     // 录入 2 个班级共 4 名学生
@@ -126,10 +125,10 @@ setTimeout(() => {
     w4.document.querySelector('#bottomNav [data-tab="attendance"]').click();
     assert(w4.document.querySelector('#attGroup').value === '__ALL__', 'deleted remembered class safely falls back to 全部班级');
 
-    // 关于页显示 v4.5
+    // 关于页显示当前版本 v4.6（并保留 v4.5 更新日志）
     w4.document.querySelector('#headerSettingsBtn').click();
     w4.document.querySelector('#setTabAbout').click();
-    assert(w4.document.querySelector('#appMain').textContent.includes('体训助手 v4.5') && w4.document.querySelector('#appMain').textContent.includes('v4.5 更新'), 'About page shows v4.5 title and changelog');
+    assert(w4.document.querySelector('#appMain').textContent.includes('体训助手 v4.7') && w4.document.querySelector('#appMain').textContent.includes('v4.7 更新'), 'About page shows v4.7 title and keeps changelog');
 
     console.log('v4.5 coach-calc-removal & sticky-attendance-class tests passed.');
     process.exit(0);

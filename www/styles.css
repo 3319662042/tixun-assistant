@@ -1294,3 +1294,26 @@ input:focus, select:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba
 .school-item.directory-card .lib-batch-tag { opacity: .85; }
 /* v4.2 日期选择弹层：独立于原弹窗，叠在最上层 */
 #datePickerRoot .modal-mask { z-index: 330; }
+
+/* v4.6 按需导出：班级、内容与日期范围组合 */
+.exp-check-grid {
+  display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px;
+  margin: 2px 0 10px; padding: 2px 10px 2px 12px;
+  background: #F7F7F7; border-radius: 12px; border: 1px solid var(--border);
+}
+.exp-check-item { cursor: pointer; padding: 8px 0 !important; margin: 0; user-select: none; }
+.exp-check-item input { accent-color: #111; flex: none; }
+.exp-preview {
+  margin: 10px 0 12px; padding: 10px 12px; border-radius: 12px;
+  background: #F7F7F7; border: 1px solid var(--border); font-size: 12px; line-height: 1.6; color: #333;
+}
+.exp-preview-title { font-weight: 700; font-size: 12px; margin-bottom: 2px; color: #111; }
+.exp-preview-line b { color: #111; }
+.filter-chips .chip.active { background: #111; color: #fff; border-color: #111; }
+
+/* ---------- v4.7 专项录入与2028政策样式 ---------- */
+.special-entry-row { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 8px; }
+.sp-mini-lbl { display: block; font-size: 11px; color: #525252; font-weight: 600; margin-bottom: 4px; }
+.special-sel-cell { min-width: 0; }
+.special-val-field { background: #F1ECFA; }
+.special-sel-cell .select-trigger { width: 100%; font-size: 13px; }

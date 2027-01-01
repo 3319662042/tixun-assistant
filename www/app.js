@@ -115,42 +115,133 @@
   function findScore(studentId, date) {
     return db.scores.find(r => r.studentId === studentId && r.date === date);
   }
-  function upsertScore(studentId, date, vals, note) {
+  function is2028Rec(r) { return !!(r && r.standard === '2028'); }
+  function specialDef(key) {
+    if (typeof Policy2028 === 'undefined') return null;
+    return Policy2028.getSpecial(key) || Policy2028.SPECIALS[0];
+  }
+  function specialNameOf(key) { const d = specialDef(key); return d ? d.name : '200米'; }
+  function specialUnitOf(key) { const d = specialDef(key); return d ? d.unit : '秒'; }
+  function specialKeyFromLabel(text) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    if (typeof Policy2028 === 'undefined') return null;
+    const found = Policy2028.SPECIALS.find(s => s.name === t || t === s.name.replace('(专项)', '') || t.includes(s.name.replace('(专项)', '')));
+    return found ? found.key : null;
+  }
+  function specialSelectOptionsHTML(selected, gender) {
+    const cur = (specialDef(selected) || { key: 't200' }).key;
+    const list = (typeof Policy2028 !== 'undefined') ? Policy2028.SPECIALS : [];
+    return list.map(sp => {
+      const baseName = sp.key === 'shot' ? '铅球专项(男7.26kg/女4kg)' : sp.name;
+      const label = baseName + (sp.maleOnly ? (gender === '女' ? '（限男生·请改选）' : '（限男生）') : '');
+      return '<option value="' + sp.key + '"' + (sp.key === cur ? ' selected' : '') + '>' + esc(label) + '</option>';
+    }).join('');
+  }
+  function computeScoreFields(vals, gender, standard) {
+    const v = vals || {};
+    const s100 = Scoring.toNum(v.s100);
+    const jump = Scoring.toNum(v.jump);
+    const shot = Scoring.toNum(v.shot);
+    if (standard === '2028' && typeof Policy2028 !== 'undefined') {
+      const spDef = specialDef(v.specialKey);
+      const res = Policy2028.calc2028({ s100, jump, shot, specialKey: spDef.key, specialVal: v.specialVal }, gender);
+      return {
+        standard: '2028', s100, jump, shot,
+        s100Score: res.s100, jumpScore: res.jump, shotScore: res.shot,
+        specialKey: spDef.key, specialVal: Scoring.toNum(v.specialVal), specialScore: res.specialScore,
+        qualitySubtotal: res.qualitySubtotal, total: res.total,
+        complete: res.complete, filledCount: res.filledCount, spInvalid: res.specialInvalid
+      };
+    }
+    const sc = Scoring.calcAll(s100, jump, shot, gender);
+    return { standard: 'legacy', s100, jump, shot, s100Score: sc.s100, jumpScore: sc.jump, shotScore: sc.shot, total: sc.total, complete: s100 !== null && jump !== null && shot !== null, spInvalid: false };
+  }
+  function recalcRecordInPlace(r, gender) {
+    const f = computeScoreFields(r, gender, is2028Rec(r) ? '2028' : 'legacy');
+    r.s100Score = f.s100Score; r.jumpScore = f.jumpScore; r.shotScore = f.shotScore; r.total = f.total;
+    if (f.standard === '2028') {
+      r.specialScore = f.specialScore; r.specialVal = f.specialVal; r.specialKey = f.specialKey;
+      r.qualitySubtotal = f.qualitySubtotal; r.complete = f.complete;
+    }
+    return f;
+  }
+  function upsertScore(studentId, date, vals, note, opts) {
     const existing = findScore(studentId, date);
+    const standard = (opts && opts.standard) || vals.standard || (existing && existing.standard) || '2028';
     const s100 = Scoring.toNum(vals.s100);
     const jump = Scoring.toNum(vals.jump);
     const shot = Scoring.toNum(vals.shot);
+    const specialKey = (vals.specialKey && specialDef(vals.specialKey)) ? vals.specialKey : ((existing && existing.specialKey) || 't200');
+    const specialVal = vals.specialVal !== undefined ? Scoring.toNum(vals.specialVal) : (existing ? existing.specialVal : null);
     const cleanNote = (note || '').trim();
-    if (s100 === null && jump === null && shot === null && !cleanNote) {
+    if (s100 === null && jump === null && shot === null && (standard !== '2028' || specialVal === null) && !cleanNote) {
       if (existing) db.scores = db.scores.filter(r => r.id !== existing.id);
       return null;
     }
-    const sc = Scoring.calcAll(s100, jump, shot, (getStudent(studentId) || {}).gender);
-    if (existing) {
-      Object.assign(existing, { s100, jump, shot, note: cleanNote, updatedAt: Date.now() }, {
-        s100Score: sc.s100, jumpScore: sc.jump, shotScore: sc.shot, total: sc.total
-      });
-      return existing;
-    }
-    const rec = {
-      id: uid(), studentId, date, s100, jump, shot, note: cleanNote,
-      s100Score: sc.s100, jumpScore: sc.jump, shotScore: sc.shot, total: sc.total,
+    const gender = (getStudent(studentId) || {}).gender;
+    if (standard === '2028' && gender === '女' && specialKey === 'triple' && specialVal !== null) { return existing || null; }
+    const f = computeScoreFields({ s100, jump, shot, specialKey, specialVal }, gender, standard);
+    const fields = {
+      s100, jump, shot, note: cleanNote,
+      s100Score: f.s100Score, jumpScore: f.jumpScore, shotScore: f.shotScore, total: f.total,
       updatedAt: Date.now()
     };
+    if (standard === '2028') {
+      fields.standard = '2028';
+      fields.specialKey = f.specialKey; fields.specialVal = specialVal; fields.specialScore = f.specialScore;
+      fields.qualitySubtotal = f.qualitySubtotal; fields.complete = f.complete;
+    } else {
+      fields.standard = 'legacy';
+      if (existing) { delete existing.specialScore; delete existing.qualitySubtotal; }
+    }
+    if (existing) {
+      Object.assign(existing, fields);
+      return existing;
+    }
+    const rec = Object.assign({ id: uid(), studentId, date }, fields);
     db.scores.push(rec);
     return rec;
   }
 
+  function defaultDraftFor(stu, r) {
+    let stuKey = (stu && stu.specialEvent && specialDef(stu.specialEvent)) ? stu.specialEvent : (ui.entryDefaultSpecial || 't200');
+    if (stu && stu.gender === '女' && stuKey === 'triple') stuKey = (ui.entryDefaultSpecial && ui.entryDefaultSpecial !== 'triple') ? ui.entryDefaultSpecial : 't200';
+    if (r) {
+      return {
+        s100: r.s100 == null ? '' : String(r.s100),
+        jump: r.jump == null ? '' : String(r.jump),
+        shot: r.shot == null ? '' : String(r.shot),
+        specialKey: r.specialKey || stuKey,
+        specialVal: r.specialVal == null ? '' : String(r.specialVal),
+        note: r.note || '',
+        standard: is2028Rec(r) ? '2028' : 'legacy'
+      };
+    }
+    return { s100: '', jump: '', shot: '', specialKey: stuKey, specialVal: '', note: '', standard: '2028' };
+  }
+
   function studentPB(sid) {
     const recs = db.scores.filter(r => r.studentId === sid);
-    let best100 = null, bestJump = null, bestShot = null, bestTotal = null;
+    let best100 = null, bestJump = null, bestShot = null, bestTotal = null, bestTotal2028 = null, bestTotalLegacy = null;
+    const specialBest = {};
     recs.forEach(r => {
       if (r.s100 !== null && (best100 === null || r.s100 < best100)) best100 = r.s100;
       if (r.jump !== null && (bestJump === null || r.jump > bestJump)) bestJump = r.jump;
       if (r.shot !== null && (bestShot === null || r.shot > bestShot)) bestShot = r.shot;
       if (r.total !== null && (bestTotal === null || r.total > bestTotal)) bestTotal = r.total;
+      if (is2028Rec(r)) {
+        if (r.total != null && (bestTotal2028 === null || r.total > bestTotal2028)) bestTotal2028 = r.total;
+        if (r.specialVal != null && r.specialKey) {
+          const def = specialDef(r.specialKey);
+          const cur = specialBest[r.specialKey];
+          if (cur == null || (def && def.isTime ? r.specialVal < cur : r.specialVal > cur)) specialBest[r.specialKey] = r.specialVal;
+        }
+      } else {
+        if (r.total != null && (bestTotalLegacy === null || r.total > bestTotalLegacy)) bestTotalLegacy = r.total;
+      }
     });
-    return { best100, bestJump, bestShot, bestTotal, count: recs.length };
+    return { best100, bestJump, bestShot, bestTotal, bestTotal2028, bestTotalLegacy, specialBest, count: recs.length };
   }
 
   function attStatus(date, sid) {
@@ -416,12 +507,12 @@
     return groupsList().indexOf(v) >= 0 ? v : '__ALL__';
   }
   function loadRole() { try { return localStorage.getItem(ROLE_KEY) === 'student' ? 'student' : 'coach'; } catch (e) { return 'coach'; } }
-  function loadProfile() { return Object.assign({ name: '', gender: '男', school: '', className: '', track: '物理类' }, lsGetJSON(PROFILE_KEY, {})); }
+  function loadProfile() { return Object.assign({ name: '', gender: '男', school: '', className: '', track: '物理类', specialEvent: 't200' }, lsGetJSON(PROFILE_KEY, {})); }
   function loadSelfSports() { const a = lsGetJSON(SELF_SPORTS_KEY, []); return Array.isArray(a) ? a : []; }
   function loadSelfCult() { const a = lsGetJSON(SELF_CULT_KEY, []); return Array.isArray(a) ? a : []; }
 
   const ui = {
-    tab: 'scores',
+    tab: loadRole() === 'student' ? 'stuProfile' : 'scores',
     role: loadRole(),
     meSub: 'main',
     settingsTab: 'roster',
@@ -448,6 +539,10 @@
     rosterGroup: '__ALL__',
     rosterSearch: '',
     showStdTable: false,
+    exportGroup: '__ALL__',
+    exportStart: '',
+    exportEnd: '',
+    exportSheets: { roster: true, scores: true, pb: true, attDetail: true, attSummary: true },
     calc: loadCalcState()
   };
 
@@ -570,10 +665,14 @@
 
   function navItemsForRole() {
     if (ui.role === 'student') {
-      return [['stuHome', '我的档案'], ['calc', '算分'], ['me', '我的']];
+      return [['stuProfile', '个人档案'], ['stuSports', '记录分数'], ['stuCult', '文化分数'], ['me', '我的']];
     }
     return [['scores', '成绩'], ['attendance', '点名'], ['me', '我的']];
   }
+
+  NAV_ICONS_V3.stuProfile = NAV_ICONS_V3.stuHome;
+  NAV_ICONS_V3.stuSports = NAV_ICONS_V3.scores;
+  NAV_ICONS_V3.stuCult = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20"/><path d="M8.5 8h7M8.5 12h5"/></svg>';
 
   let navLastIndex = -1;
   let navTapFlag = false;
@@ -778,7 +877,7 @@
     ui.role = role;
     try { localStorage.setItem(ROLE_KEY, role); } catch (e) {}
     ui.meSub = 'main';
-    ui.tab = role === 'student' ? 'stuHome' : 'scores';
+    ui.tab = role === 'student' ? 'stuProfile' : 'scores';
     render();
     window.scrollTo(0, 0);
     if (wasInSettings) discardSettingsHistory();
@@ -798,9 +897,12 @@
     const ae = document.activeElement;
     if (ae && ae.blur && isTextInput(ae)) { try { ae.blur(); } catch (e) {} }
     document.body.classList.remove('kb-open');
-    if (tab === 'calc' && ui.role !== 'student') {
-      toast('体育算法算分仅在学生版开放，可在「我的」切换到学生版使用');
-      tab = 'scores';
+    if (tab === 'calc' || tab === 'stuRecommend') {
+      tab = ui.role === 'student' ? 'stuProfile' : 'scores';
+    }
+    if (tab === 'stuHome') tab = ui.role === 'student' ? 'stuProfile' : 'scores';
+    if (ui.role === 'student' && (tab === 'scores' || tab === 'attendance')) {
+      tab = 'stuProfile';
     }
     const wasInSettings = inSettingsPage();
     // 兼容旧跳转：名单与数据统一归到「我的 -> 设置」
@@ -818,7 +920,9 @@
   }
 
   function render() {
-    if (ui.role !== 'student' && ui.tab === 'calc') { ui.tab = 'scores'; ui.meSub = 'main'; }
+    if (ui.tab === 'calc' || ui.tab === 'stuRecommend') { ui.tab = ui.role === 'student' ? 'stuProfile' : 'scores'; ui.meSub = 'main'; }
+    if (ui.tab === 'stuHome') ui.tab = ui.role === 'student' ? 'stuProfile' : 'scores';
+    if (ui.role === 'student' && (ui.tab === 'scores' || ui.tab === 'attendance')) { ui.tab = 'stuProfile'; ui.meSub = 'main'; }
     if (ui.tab === 'roster' || ui.tab === 'data') {
       ui.settingsTab = ui.tab;
       ui.tab = 'me'; ui.meSub = 'settings';
@@ -828,12 +932,13 @@
     document.body.classList.remove('kb-open');
     renderBottomNav();
     const titles = {
-      scores: ['三项成绩', '体育统考评分 · 训练记录'],
+      scores: ['体育成绩', '2028新政策3+1满分300 · 专项录入与训练记录'],
       attendance: ['体育课点名', '手动点选出勤 · 漏点人数醒目提醒'],
       roster: ['学生名单', '按班级分组 · 本地保存'],
       data: ['数据导入导出', 'Excel 批量导入 · 备份恢复'],
-      calc: ['体育算分与目标计划', '河南本专科全量线 + 外省体育/师范 · 提分计划'],
-      stuHome: ['我的训练档案', '个人信息 · 三项与文化成绩 · 目标改善建议']
+      stuProfile: ['个人档案', '个人信息 · 主练专项 · 成绩概览'],
+      stuSports: ['记录分数', '2028新政策 3+1（满分300）· 本人成绩记录'],
+      stuCult: ['文化分数', '文化考试成绩记录 · 满分750']
     };
     let meta = titles[ui.tab] || titles.scores;
     if (ui.tab === 'me') {
@@ -855,13 +960,20 @@
     if (hBack) hBack.style.display = inSettings ? '' : 'none';
     const main = $('#appMain');
     main.innerHTML = '';
-    if (ui.tab === 'scores') renderScores(main);
+    if (ui.role === 'student') {
+      if (ui.tab === 'stuProfile') renderStudentProfilePage(main);
+      else if (ui.tab === 'stuSports') renderStudentSportsPage(main);
+      else if (ui.tab === 'stuCult') renderStudentCulturePage(main);
+      else if (ui.tab === 'me') {
+        if (ui.meSub === 'settings') renderSettingsPage(main);
+        else renderMyPage(main);
+      } else renderStudentProfilePage(main);
+    } else if (ui.tab === 'scores') renderScores(main);
     else if (ui.tab === 'attendance') renderAttendance(main);
-    else if (ui.tab === 'stuHome') renderStudentHome(main);
     else if (ui.tab === 'me') {
       if (ui.meSub === 'settings') renderSettingsPage(main);
       else renderMyPage(main);
-    } else renderCalculator(main);
+    } else { ui.tab = 'scores'; renderScores(main); }
     const hSave = $('#headerSaveBtn');
     if (hSave) {
       hSave.style.display = (ui.tab === 'scores' && ui.scoreMode === 'entry' && db.students.length > 0) ? '' : 'none';
@@ -876,10 +988,7 @@
       ui.entryDraftDate = ui.entryDate;
       ui.entryDraft = {};
       db.students.forEach(stu => {
-        const r = findScore(stu.id, ui.entryDate);
-        ui.entryDraft[stu.id] = r
-          ? { s100: r.s100 == null ? '' : String(r.s100), jump: r.jump == null ? '' : String(r.jump), shot: r.shot == null ? '' : String(r.shot), note: r.note || '' }
-          : { s100: '', jump: '', shot: '', note: '' };
+        ui.entryDraft[stu.id] = defaultDraftFor(stu, findScore(stu.id, ui.entryDate));
       });
     }
   }
@@ -904,12 +1013,18 @@
     return list;
   }
 
-  function scoreRangeWarn(field, valStr) {
+  function scoreRangeWarn(field, valStr, specialKey) {
     const n = Scoring.toNum(valStr);
     if (n === null) return false;
     if (field === 's100') return n < 9 || n > 35;
     if (field === 'jump') return n < 0.8 || n > 3.8;
     if (field === 'shot') return n < 1.5 || n > 25;
+    if (field === 'specialVal') {
+      const def = specialDef(specialKey);
+      if (def && def.key === 'high') return n < 0.5 || n > 2.5;
+      if (def && def.isTime) return n < 15 || n > 650;
+      return n < 1 || n > 30;
+    }
     return false;
   }
 
@@ -933,7 +1048,21 @@
           '<div class="grow"><input type="text" id="entrySearch" placeholder="搜索姓名 / 拼音 / 班级" value="' + esc(ui.entrySearch) + '"></div>' +
           '<button class="btn btn-light" id="entryClearFilter" style="display:none">清除筛选</button>' +
         '</div>' +
+        '<div class="divider"></div>' +
+        '<label class="field-label">统一设置专项（按需批量应用给下方显示的学生）</label>' +
+        '<div class="row" style="gap:8px;flex-wrap:nowrap">' +
+          '<div class="grow"><select id="batchSpecialSel" aria-label="批量设置专项项目">' +
+            '<option value="">选择专项（当前仅应用不自动改成绩）…</option>' +
+            specialSelectOptionsHTML(ui.batchSpecialKey || '', '') +
+          '</select></div>' +
+          '<button type="button" class="btn btn-outline" id="applyBatchSpecialBtn" style="flex:none;padding:9px 12px">应用到本页</button>' +
+        '</div>' +
+        '<p class="hint" style="margin:6px 0 0">每位学生的专项选择会自动记忆为该生的默认专项，下次录入直接带出。</p>' +
       '</div>' +
+      '<div class="d-callout d-info policy-banner" style="margin:0 0 8px"><div class="d-ico">i</div><div class="d-body">' +
+        '<b>2028新政策「3+1」满分 300 分</b>：100米、立定跳远、原地推铅球各 <b>60</b> 分（素质铅球男5kg/女4kg），专项 1 项 <b>120</b> 分（专项铅球男7.26kg/女4kg，专项跳远为助跑跳远）。总分合成后小数点后1位四舍五入取整。' +
+        '<div style="margin-top:4px"><button type="button" class="btn btn-sm btn-light" id="btnPolicyRules">2028评分与考试规则说明</button> <button type="button" class="btn btn-sm btn-light" id="btnConvertPage2028">本页全部按2028格式</button></div>' +
+      '</div></div>' +
       '<div id="saveBannerMount"></div>' +
       '<div class="card" style="padding:10px 12px;margin-bottom:8px" id="entrySummaryCard"></div>' +
       '<div class="entry-save-bar">' +
@@ -951,25 +1080,71 @@
     $('#entrySearch').oninput = e => { ui.entrySearch = e.target.value; renderEntryCardsOnly(); };
     $('#entryClearFilter').onclick = () => { ui.entryGroup = '__ALL__'; ui.entrySearch = ''; render(); };
     $('#btnManualSave').onclick = () => { clearTimeout(ui.autoSaveTimer); saveEntryDraft(true); };
+    $('#btnPolicyRules').onclick = openPolicy2028RulesModal;
+    $('#btnConvertPage2028').onclick = () => {
+      entryFilteredStudents().forEach(stu => {
+        const d = ui.entryDraft[stu.id] || defaultDraftFor(stu, null);
+        d.standard = '2028';
+        ui.entryDraft[stu.id] = d;
+      });
+      renderEntryCardsOnly();
+      scheduleAutoSave();
+      toast('本页学生已切换为 2028 新政策录入格式');
+    };
+    $('#batchSpecialSel').value = ui.batchSpecialKey || '';
+    $('#applyBatchSpecialBtn').onclick = () => {
+      const key = $('#batchSpecialSel').value;
+      const def = key && specialDef(key);
+      if (!key || !def) { toast('请先在下拉里选择一个专项项目'); return; }
+      ui.batchSpecialKey = key;
+      ui.entryDefaultSpecial = key;
+      let applied = 0, skipped = 0;
+      entryFilteredStudents().forEach(stu => {
+        if (def.maleOnly && stu.gender === '女') { skipped++; return; }
+        if (!ui.entryDraft[stu.id]) ui.entryDraft[stu.id] = defaultDraftFor(stu, findScore(stu.id, ui.entryDate));
+        ui.entryDraft[stu.id].specialKey = key;
+        ui.entryDraft[stu.id].standard = '2028';
+        applied++;
+      });
+      renderEntryCardsOnly();
+      scheduleAutoSave();
+      toast('已将本页 ' + applied + ' 名学生专项设为「' + def.name + '」' + (skipped ? '，跳过 ' + skipped + ' 名女生（三级跳限男生）' : ''));
+    };
 
     renderEntrySummary();
     renderEntryCardsOnly();
   }
 
+  function openPolicy2028RulesModal() {
+    openModal('2028河南体育统招评分说明',
+      '<div class="small" style="line-height:1.75">' +
+      '<p style="margin-top:0"><b>1. 考试与分值（3+1，总分300分）</b><br>身体素质3项：100米、立定跳远、原地推铅球，每项满分 <b>60分</b>（共180分）；专项技术1项满分 <b>120分</b>。总分合成后，小数点后1位<b>四舍五入取整</b>公布。</p>' +
+      '<p><b>2. 本版收录的8项田径专项</b><br>200米、400米、1500米、跳远、跳高、三级跳远（<b>仅限男生</b>）、铅球（专项，男7.26kg/女4kg）、标枪（男800g/女600g）。不含球类、武术等非田径项目。注意：专项「跳远」是助跑跳远（满分6.60/5.35米），素质「立定跳远」满分2.94/2.43米，二者不通用；素质原地推铅球男用5kg。</p>' +
+      '<p><b>3. 查表规则</b><br>严格按官方评分表查表：考生成绩未达到上一档标准时，按下一档标准对应分值计算（如男素质铅球12.49米按12.40米档计59.5分）。表中“—”空档代表该分值无此项目标准，自动跳过查下一有效档。低于0分档阈值记0分。<br>注：官方原表素质部分第10页11.5分后直接接第11页11分，未印0.5分档，本软件原样按官方120个素质档位执行，不做自行插值。</p>' +
+      '<p><b>4. 考试次数与器材</b><br>100米1次考试（蹲踞式起跑无起跑器，电动计时）；立定跳远、原地推铅球各2次试测取最优（素质铅球男5kg/女4kg）。专项径赛（200/400/1500米）1次考试电动计时；专项田赛（跳远、跳高、三级跳远、铅球、标枪）3次考试机会取最优成绩。</p>' +
+      '<p><b>5. 历史成绩兼容</b><br>旧版录入的三项成绩仍保留原「旧标准(满分150)」分值与总分，不会自动改写；在历史卡片、修改弹窗或当天录入页可单独转为2028新政策格式。</p>' +
+      '</div><div class="modal-actions"><button type="button" class="btn btn-primary" id="polRuleClose">知道了</button></div>');
+    $('#polRuleClose').onclick = closeModal;
+  }
+
   function entrySummaryData() {
     const list = entryFilteredStudents();
-    let recorded = 0, genderMissing = 0, totalSum = 0, totalCnt = 0;
+    let recorded = 0, genderMissing = 0, spInvalid = 0, totalSum = 0, totalCnt = 0, fullCnt = 0, legacyCnt = 0;
     list.forEach(stu => {
       const d = ui.entryDraft[stu.id] || {};
-      const vals = [Scoring.toNum(d.s100), Scoring.toNum(d.jump), Scoring.toNum(d.shot)].filter(v => v !== null);
-      if (vals.length > 0) {
+      const std = d.standard === 'legacy' ? 'legacy' : '2028';
+      const hasVal = Scoring.toNum(d.s100) !== null || Scoring.toNum(d.jump) !== null || Scoring.toNum(d.shot) !== null || (std === '2028' && Scoring.toNum(d.specialVal) !== null);
+      if (hasVal) {
         recorded++;
         if (stu.gender !== '男' && stu.gender !== '女') genderMissing++;
       }
-      const sc = Scoring.calcAll(d.s100, d.jump, d.shot, stu.gender);
-      if (sc.total !== null) { totalSum += sc.total; totalCnt++; }
+      const f = computeScoreFields(d, stu.gender, std);
+      if (f.spInvalid) spInvalid++;
+      if (f.total !== null) { totalSum += f.total; totalCnt++; }
+      if (f.complete) fullCnt++;
+      if (std === 'legacy' && (d.s100 !== '' || d.jump !== '' || d.shot !== '')) legacyCnt++;
     });
-    return { shown: list.length, recorded, genderMissing, avg: totalCnt ? Math.round(totalSum / totalCnt * 10) / 10 : null };
+    return { shown: list.length, recorded, genderMissing, spInvalid, fullCnt, legacyCnt, avg: totalCnt ? Math.round(totalSum / totalCnt * 10) / 10 : null };
   }
 
   function renderEntrySummary() {
@@ -978,10 +1153,11 @@
     const s = entrySummaryData();
     el.innerHTML =
       '<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">' +
-        '<div><span class="bold">当前显示 ' + s.shown + ' 人</span><span class="small"> · 已录成绩 ' + s.recorded + ' 人</span></div>' +
-        '<div class="small">平均总分：<span class="bold text-primary" style="font-size:15px">' + (s.avg === null ? '—' : Scoring.fmtScore(s.avg)) + '</span></div>' +
+        '<div><span class="bold">当前显示 ' + s.shown + ' 人</span><span class="small"> · 已录 ' + s.recorded + ' 人 · 4项录齐 ' + s.fullCnt + ' 人</span></div>' +
+        '<div class="small">已算分平均：<span class="bold text-primary" style="font-size:15px">' + (s.avg === null ? '—' : s.avg) + '</span></div>' +
       '</div>' +
-      (s.genderMissing ? '<div class="small text-amber mt8">有 ' + s.genderMissing + ' 名学生未设置性别，无法自动查表算分，请先在名单里补齐男女。</div>' : '');
+      (s.genderMissing ? '<div class="small text-amber mt8">有 ' + s.genderMissing + ' 名学生未设置性别，暂按男生表预查分；补齐性别后自动按对应男女表重算。</div>' : '') +
+      (s.spInvalid ? '<div class="small text-red mt8" style="color:var(--red);font-weight:700">有 ' + s.spInvalid + ' 名女生当前选了「三级跳远」（仅限男生），请改选其他专项。</div>' : '');
     const clearBtn = $('#entryClearFilter');
     if (clearBtn) clearBtn.style.display = (ui.entryGroup !== '__ALL__' || ui.entrySearch) ? '' : 'none';
     updateSaveBanner();
@@ -1012,27 +1188,53 @@
     '</div>';
   }
 
+  function refreshSpecialCardMeta(card, stu, d) {
+    const spDef = specialDef(d.specialKey);
+    const title = $('.special-val-title', card);
+    if (title) title.textContent = spDef.name + '专项';
+    const unitTxt = $('.special-unit-txt', card);
+    if (unitTxt) unitTxt.textContent = '(' + spDef.unit + ')';
+    const inp = $('.special-val-input', card);
+    if (inp) inp.placeholder = spDef.placeholder || '—';
+    const tip = $('.special-tip-line', card);
+    if (tip) tip.textContent = spDef.tip;
+  }
+
   function fillScorePills(card, stu, d) {
-    const sc = Scoring.calcAll(d.s100, d.jump, d.shot, stu.gender);
-    const map = { s100: sc.s100, jump: sc.jump, shot: sc.shot };
+    const std = d.standard === 'legacy' ? 'legacy' : '2028';
+    const sc = computeScoreFields(d, stu.gender, std);
+    const map = { s100: sc.s100Score, jump: sc.jumpScore, shot: sc.shotScore };
     ['s100', 'jump', 'shot'].forEach(k => {
       const box = $('[data-field-box="' + k + '"]', card);
       if (box) box.classList.toggle('warn', scoreRangeWarn(k, d[k]));
       const pt = $('[data-pt="' + k + '"]', card);
       if (pt) {
         if (d[k] !== '' && (stu.gender !== '男' && stu.gender !== '女')) {
-          pt.textContent = '需设性别'; pt.style.color = '#D97706';
+          pt.textContent = '未设性别(暂男表)'; pt.style.color = '#D97706';
         } else {
           pt.textContent = map[k] === null ? '未计分' : ('得分 ' + Scoring.fmtScore(map[k]));
           pt.style.color = '';
         }
       }
     });
+    const spPt = $('[data-pt="specialVal"]', card);
+    const spBox = $('[data-spfield-box]', card);
+    if (spPt) {
+      if (spBox) spBox.classList.toggle('warn', scoreRangeWarn('specialVal', d.specialVal, d.specialKey));
+      if (sc.spInvalid) { spPt.textContent = '女生不可选三级跳'; spPt.style.color = '#DC2626'; }
+      else if (Scoring.toNum(d.specialVal) === null) { spPt.textContent = '专项满分120'; spPt.style.color = ''; }
+      else { spPt.textContent = '专项得分 ' + Scoring.fmtScore(sc.specialScore) + ' / 120'; spPt.style.color = ''; }
+    }
+    const legacyBox = $('.legacy-draft-note', card);
+    if (legacyBox) legacyBox.style.display = std === 'legacy' ? '' : 'none';
+    const spWrap = $('.special-entry-wrap', card);
+    if (spWrap) spWrap.style.display = std === '2028' ? '' : 'none';
     const pill = $('.score-pill', card);
     if (pill) {
-      const anyVal = Scoring.toNum(d.s100) !== null || Scoring.toNum(d.jump) !== null || Scoring.toNum(d.shot) !== null;
+      const anyVal = Scoring.toNum(d.s100) !== null || Scoring.toNum(d.jump) !== null || Scoring.toNum(d.shot) !== null || (std === '2028' && Scoring.toNum(d.specialVal) !== null);
       pill.className = 'score-pill' + (anyVal ? '' : ' empty');
-      pill.textContent = sc.total === null ? (anyVal ? '已录入' : '未录入') : ('总分 ' + Scoring.fmtScore(sc.total));
+      if (sc.total === null) pill.textContent = sc.spInvalid ? '专项有误' : (anyVal ? '已录入' : '未录入');
+      else pill.textContent = (std === '2028' ? (sc.complete ? '总分 ' : '合计 ') : '旧标准 ') + sc.total + (std === '2028' ? '' : '分');
     }
   }
 
@@ -1046,18 +1248,39 @@
       return;
     }
     wrap.innerHTML = list.map(stu => {
-      const d = ui.entryDraft[stu.id] || { s100: '', jump: '', shot: '', note: '' };
+      const d = ui.entryDraft[stu.id] || defaultDraftFor(stu, findScore(stu.id, ui.entryDate));
+      ui.entryDraft[stu.id] = d;
+      const spDef = specialDef(d.specialKey);
+      const stdLabel = d.standard === 'legacy' ? '旧标准(满分150)' : '2028新政(满分300)';
       return '<div class="stu-card" data-card-sid="' + stu.id + '">' +
         '<div class="stu-head">' +
           '<div><span class="stu-name">' + esc(stu.name) + '</span>' + genderTag(stu.gender) +
-            '<div class="stu-sub">' + esc(stu.group || '未分组') + (stu.note ? ' · ' + esc(stu.note) : '') + '</div>' +
+            '<div class="stu-sub">' + esc(stu.group || '未分组') + ' · ' + stdLabel + '</div>' +
           '</div>' +
           '<span class="score-pill">—</span>' +
         '</div>' +
         '<div class="score-inputs">' +
           scoreFieldHTML(stu, 's100', '100米', '秒', d.s100) +
           scoreFieldHTML(stu, 'jump', '立定跳远', '米', d.jump) +
-          scoreFieldHTML(stu, 'shot', '原地推铅球', '米', d.shot) +
+          scoreFieldHTML(stu, 'shot', '素质铅球', '米', d.shot) +
+        '</div>' +
+        '<div class="special-entry-wrap mt8" style="display:' + (d.standard === 'legacy' ? 'none' : '') + '">' +
+          '<div class="special-entry-row">' +
+            '<div class="special-sel-cell">' +
+              '<label class="sp-mini-lbl">专项项目（8选1）</label>' +
+              '<select class="special-key-sel" data-sid="' + stu.id + '" aria-label="' + esc(stu.name) + '专项项目">' + specialSelectOptionsHTML(d.specialKey, stu.gender) + '</select>' +
+            '</div>' +
+            '<div class="score-field special-val-field" data-spfield-box="1">' +
+              '<div class="unit"><span class="special-val-title">' + esc(spDef.name) + '专项</span> <span class="special-unit-txt" style="color:#A3A3A3">(' + spDef.unit + ')</span></div>' +
+              '<input type="text" inputmode="decimal" class="special-val-input" data-sid="' + stu.id + '" data-field="specialVal" value="' + esc(d.specialVal || '') + '" placeholder="' + esc(spDef.placeholder) + '">' +
+              '<div class="pt" data-pt="specialVal"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="small special-tip-line" style="color:#737373;margin-top:4px;font-size:11px">' + esc(spDef.tip) + '</div>' +
+        '</div>' +
+        '<div class="legacy-draft-note" style="display:' + (d.standard === 'legacy' ? 'block' : 'none') + ';margin-top:8px">' +
+          '<div class="small" style="color:#737373">该生当天为旧标准三项记录（满分150）。</div>' +
+          '<button type="button" class="btn btn-sm btn-outline mt8 convert-one-2028" data-sid="' + stu.id + '">转为2028新政录入（加专项/120）</button>' +
         '</div>' +
         '<div class="score-foot">' +
           '<input type="text" class="score-note" data-sid="' + stu.id + '" placeholder="备注（选填）" value="' + esc(d.note || '') + '">' +
@@ -1075,7 +1298,7 @@
       inp.addEventListener('input', e => {
         const sid = e.target.dataset.sid;
         const field = e.target.dataset.field;
-        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = { s100: '', jump: '', shot: '', note: '' };
+        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), findScore(sid, ui.entryDate));
         ui.entryDraft[sid][field] = e.target.value.trim();
         const stu = getStudent(sid);
         const card = e.target.closest('.stu-card');
@@ -1084,10 +1307,42 @@
         scheduleAutoSave();
       });
     });
+    $$('.special-val-input', wrap).forEach(inp => {
+      inp.addEventListener('input', e => {
+        const sid = e.target.dataset.sid;
+        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), findScore(sid, ui.entryDate));
+        ui.entryDraft[sid].specialVal = e.target.value.trim();
+        const stu = getStudent(sid);
+        const card = e.target.closest('.stu-card');
+        if (stu && card) fillScorePills(card, stu, ui.entryDraft[sid]);
+        renderEntrySummary();
+        scheduleAutoSave();
+      });
+    });
+    $$('.special-key-sel', wrap).forEach(sel => {
+      sel.addEventListener('change', e => {
+        const sid = e.target.dataset.sid;
+        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), findScore(sid, ui.entryDate));
+        ui.entryDraft[sid].specialKey = e.target.value;
+        const stu = getStudent(sid);
+        const card = e.target.closest('.stu-card');
+        if (stu && card) { refreshSpecialCardMeta(card, stu, ui.entryDraft[sid]); fillScorePills(card, stu, ui.entryDraft[sid]); }
+        renderEntrySummary();
+        scheduleAutoSave();
+      });
+    });
+    $$('.convert-one-2028', wrap).forEach(btn => {
+      btn.onclick = () => {
+        const sid = btn.dataset.sid;
+        if (ui.entryDraft[sid]) ui.entryDraft[sid].standard = '2028';
+        renderEntryCardsOnly();
+        scheduleAutoSave();
+      };
+    });
     $$('.score-note', wrap).forEach(inp => {
       inp.addEventListener('input', e => {
         const sid = e.target.dataset.sid;
-        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = { s100: '', jump: '', shot: '', note: '' };
+        if (!ui.entryDraft[sid]) ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), findScore(sid, ui.entryDate));
         ui.entryDraft[sid].note = e.target.value;
         scheduleAutoSave();
       });
@@ -1095,6 +1350,7 @@
     $$('.entry-detail-btn', wrap).forEach(btn => {
       btn.onclick = () => openStudentDetailModal(btn.dataset.sid);
     });
+    enhanceSelects(wrap);
     renderEntrySummary();
   }
 
@@ -1113,23 +1369,24 @@
   function saveEntryDraft(manual) {
     if (!ui.entryDraftDate) return;
     const date = ui.entryDraftDate;
+    let skippedInvalid = 0;
     Object.keys(ui.entryDraft).forEach(sid => {
-      if (!getStudent(sid)) return;
+      const stu = getStudent(sid);
+      if (!stu) return;
       const d = ui.entryDraft[sid];
-      upsertScore(sid, date, d, d.note);
+      if (d.standard !== 'legacy' && stu.gender === '女' && d.specialKey === 'triple' && Scoring.toNum(d.specialVal) !== null) { skippedInvalid++; return; }
+      upsertScore(sid, date, d, d.note, { standard: d.standard === 'legacy' ? 'legacy' : '2028' });
+      if (d.specialVal !== '' && d.specialVal !== undefined && d.specialKey && d.standard !== 'legacy') stu.specialEvent = d.specialKey;
     });
-    // 重算所有涉及该日期的记录得分（兼容性别修改后的重算）
+    // 重算所有涉及该日期的记录得分（按各自评分标准分支重算，不串分）
     db.scores.forEach(r => {
       if (r.date === date) {
         const stu = getStudent(r.studentId);
-        if (stu) {
-          const sc = Scoring.calcAll(r.s100, r.jump, r.shot, stu.gender);
-          r.s100Score = sc.s100; r.jumpScore = sc.jump; r.shotScore = sc.shot; r.total = sc.total;
-        }
+        if (stu) recalcRecordInPlace(r, stu.gender);
       }
     });
     if (saveDB()) {
-      ui.entryDirty = false;
+      ui.entryDirty = skippedInvalid > 0;
       const hSave = $('#headerSaveBtn');
       if (hSave) hSave.classList.remove('dirty');
       const t = new Date();
@@ -1138,7 +1395,8 @@
       if (st) st.textContent = ui.lastSavedText;
       updateSaveBanner();
       updateNavBadges();
-      if (manual) toast('成绩已保存到本机');
+      if (manual && skippedInvalid) toast('其余成绩已保存；' + skippedInvalid + ' 名女生选了三级跳（仅限男生）未保存，请改选专项');
+      else if (manual) toast('成绩已保存到本机');
     }
   }
 
@@ -1194,31 +1452,50 @@
     $('#histSearch').oninput = e => { ui.histSearch = e.target.value; renderHistoryListOnly(); };
     $('#histAllDate').onclick = () => { ui.histDate = ''; $('#histDate').value = ''; $('#histAllDate').textContent = '全部日期'; renderHistoryListOnly(); };
     $('#histSort').onchange = e => { ui.histSort = e.target.value; renderHistoryListOnly(); };
-    $('#histExportBtn').onclick = () => exportScoresExcel(getHistoryFiltered(), '成绩记录_筛选');
+    $('#histExportBtn').onclick = () => {
+      const gName = ui.histGroup === '__ALL__' ? '全部班级' : (ui.histGroup === '__NONE__' ? '未分组' : ui.histGroup);
+      exportScoresExcel(getHistoryFiltered(), '成绩记录_' + gName + (ui.histDate ? '_' + ui.histDate : ''));
+    };
     renderHistoryListOnly();
   }
 
   function renderHistoryListOnly() {
     const list = getHistoryFiltered();
     $('#histMetaLine').textContent = '共 ' + list.length + ' 条记录 · 点击卡片可修改';
+    const hb = $('#histExportBtn'); if (hb) hb.textContent = '导出当前结果(' + list.length + ')';
     const container = $('#histList');
     container.innerHTML = list.length === 0 ? emptyState('暂无成绩记录', '在「录入成绩」里录入后会显示在这里') : list.map(r => {
       const stu = getStudent(r.studentId) || { name: '已删除学生', group: '', gender: '' };
-      return '<div class="list-item hist-card" data-rid="' + r.id + '" style="cursor:pointer">' +
-        '<div class="item-top">' +
-          '<div><span class="bold" style="font-size:15px">' + esc(stu.name) + '</span>' + genderTag(stu.gender) +
-            '<div class="small mt8" style="margin-top:2px">' + esc(r.date) + (stu.group ? ' · ' + esc(stu.group) : '') + '</div></div>' +
-          '<div style="display:flex;gap:6px;align-items:center">' +
-            '<span class="score-pill' + (r.total === null ? ' empty' : '') + '">' + (r.total === null ? '未算分' : '总分 ' + Scoring.fmtScore(r.total)) + '</span>' +
-            '<button class="btn btn-sm btn-danger hist-del" data-rid="' + r.id + '">删</button>' +
-          '</div>' +
+      const badge = is2028Rec(r) ? '<span class="tag tag-male" style="font-size:10px;padding:1px 6px;margin-left:4px">2028新政</span>' : '<span class="tag" style="font-size:10px;padding:1px 6px;margin-left:4px">旧标准150</span>';
+      const hF = is2028Rec(r) ? computeScoreFields(r, stu.gender, '2028') : null;
+      const hs100 = r.s100Score != null ? r.s100Score : (hF && hF.s100Score), hj = r.jumpScore != null ? r.jumpScore : (hF && hF.jumpScore), hshot = r.shotScore != null ? r.shotScore : (hF && hF.shotScore);
+      const hsp = r.specialScore != null ? r.specialScore : (hF && hF.specialScore), hq = r.qualitySubtotal != null ? r.qualitySubtotal : (hF && hF.qualitySubtotal);
+      const valsHTML = is2028Rec(r) ? (
+        '<div class="item-values" style="grid-template-columns:repeat(3,minmax(0,1fr))">' +
+          '<div><div class="v">' + (r.s100 == null ? '—' : fmtNum(r.s100)) + 's</div><div class="k">100米(' + (hs100 != null ? Scoring.fmtScore(hs100) : '—') + '分)</div></div>' +
+          '<div><div class="v">' + (r.jump == null ? '—' : fmtNum(r.jump)) + 'm</div><div class="k">立定跳远(' + (hj != null ? Scoring.fmtScore(hj) : '—') + '分)</div></div>' +
+          '<div><div class="v">' + (r.shot == null ? '—' : fmtNum(r.shot)) + 'm</div><div class="k">素质铅球(' + (hshot != null ? Scoring.fmtScore(hshot) : '—') + '分)</div></div>' +
+          '<div style="grid-column:span 2"><div class="v" style="font-size:14px">' + esc(specialNameOf(r.specialKey)) + '：' + (r.specialVal == null ? '未录' : fmtNum(r.specialVal) + specialUnitOf(r.specialKey)) + '</div><div class="k">专项得分 ' + (hsp != null ? Scoring.fmtScore(hsp) + '/120' : '—') + '</div></div>' +
+          '<div><div class="v text-primary">' + (r.total == null ? '—' : r.total) + '</div><div class="k">总分/300' + (r.complete === false ? '(未录齐)' : '') + '</div></div>' +
         '</div>' +
+        '<div class="small" style="margin-top:6px;color:#525252;font-weight:600">素质三项小计 ' + (hq != null ? Scoring.fmtScore(hq) : '—') + '/180 ＋ 专项 ' + (hsp != null ? hsp : '—') + '/120</div>'
+      ) : (
         '<div class="item-values">' +
           '<div><div class="v">' + (r.s100 == null ? '—' : fmtNum(r.s100)) + '</div><div class="k">100米 ' + (r.s100Score != null ? '(' + Scoring.fmtScore(r.s100Score) + '分)' : '') + '</div></div>' +
           '<div><div class="v">' + (r.jump == null ? '—' : fmtNum(r.jump)) + '</div><div class="k">跳远 ' + (r.jumpScore != null ? '(' + Scoring.fmtScore(r.jumpScore) + '分)' : '') + '</div></div>' +
           '<div><div class="v">' + (r.shot == null ? '—' : fmtNum(r.shot)) + '</div><div class="k">铅球 ' + (r.shotScore != null ? '(' + Scoring.fmtScore(r.shotScore) + '分)' : '') + '</div></div>' +
           '<div><div class="v text-primary">' + (r.total == null ? '—' : Scoring.fmtScore(r.total)) + '</div><div class="k">三项总分</div></div>' +
-        '</div>' +
+        '</div>'
+      );
+      return '<div class="list-item hist-card" data-rid="' + r.id + '" style="cursor:pointer">' +
+        '<div class="item-top">' +
+          '<div><span class="bold" style="font-size:15px">' + esc(stu.name) + '</span>' + genderTag(stu.gender) + badge +
+            '<div class="small mt8" style="margin-top:2px">' + esc(r.date) + (stu.group ? ' · ' + esc(stu.group) : '') + '</div></div>' +
+          '<div style="display:flex;gap:6px;align-items:center">' +
+            '<span class="score-pill' + (r.total === null ? ' empty' : '') + '">' + (r.total === null ? '未算分' : '总分 ' + r.total + (is2028Rec(r) ? '/300' : '')) + '</span>' +
+            '<button class="btn btn-sm btn-danger hist-del" data-rid="' + r.id + '">删</button>' +
+          '</div>' +
+        '</div>' + valsHTML +
         (r.note ? '<div class="small mt8">备注：' + esc(r.note) + '</div>' : '') +
       '</div>';
     }).join('');
@@ -1245,33 +1522,75 @@
     const r = db.scores.find(x => x.id === rid);
     if (!r) return;
     const stu = getStudent(r.studentId) || { name: '学生', gender: '' };
+    const initStd = is2028Rec(r) ? '2028' : 'legacy';
+    let spKey = r.specialKey || stu.specialEvent || 't200';
+    if (stu.gender === '女' && spKey === 'triple') spKey = 't200';
     const box = openModal('修改成绩 · ' + stu.name,
-      '<label class="field-label">测试日期</label><input type="date" id="editRDate" value="' + esc(r.date) + '" class="mt8" style="margin-bottom:10px">' +
+      '<div class="row" style="margin-bottom:10px;align-items:flex-end">' +
+        '<div class="grow"><label class="field-label">测试日期</label><input type="date" id="editRDate" value="' + esc(r.date) + '"></div>' +
+        '<div class="grow"><label class="field-label">评分标准</label><select id="editRStandard">' +
+          '<option value="2028"' + (initStd === '2028' ? ' selected' : '') + '>2028新政策（满分300）</option>' +
+          '<option value="legacy"' + (initStd === 'legacy' ? ' selected' : '') + '>旧标准（满分150）</option>' +
+        '</select></div>' +
+      '</div>' +
       '<div class="col-3">' +
         '<div><label class="field-label">100米（秒）</label><input type="text" inputmode="decimal" id="editRS100" value="' + (r.s100 == null ? '' : esc(r.s100)) + '"></div>' +
         '<div><label class="field-label">立定跳远（米）</label><input type="text" inputmode="decimal" id="editRJump" value="' + (r.jump == null ? '' : esc(r.jump)) + '"></div>' +
-        '<div><label class="field-label">铅球（米）</label><input type="text" inputmode="decimal" id="editRShot" value="' + (r.shot == null ? '' : esc(r.shot)) + '"></div>' +
+        '<div><label class="field-label">素质铅球（米）</label><input type="text" inputmode="decimal" id="editRShot" value="' + (r.shot == null ? '' : esc(r.shot)) + '"></div>' +
+      '</div>' +
+      '<div id="editRSpWrap" style="margin-top:10px">' +
+        '<div class="col-2">' +
+          '<div><label class="field-label">专项项目</label><select id="editRSpecialKey">' + specialSelectOptionsHTML(spKey, stu.gender) + '</select></div>' +
+          '<div><label class="field-label">专项成绩</label><input type="text" inputmode="decimal" id="editRSpecialVal" value="' + (r.specialVal == null ? '' : esc(r.specialVal)) + '"></div>' +
+        '</div>' +
+        '<div class="small special-edit-tip" style="margin-top:4px;color:#737373"></div>' +
       '</div>' +
       '<label class="field-label mt12">备注</label><input type="text" id="editRNote" value="' + esc(r.note || '') + '">' +
       '<p class="small" id="editRPreview"></p>' +
       '<div class="modal-actions"><button class="btn btn-light" id="editRCancel">取消</button><button class="btn btn-primary" id="editROK">保存</button></div>');
 
-    function preview() {
-      const stu2 = getStudent(r.studentId) || {};
-      const sc = Scoring.calcAll($('#editRS100', box).value, $('#editRJump', box).value, $('#editRShot', box).value, stu2.gender);
-      $('#editRPreview', box).textContent = '得分预览：100米 ' + Scoring.fmtScore(sc.s100) + ' · 跳远 ' + Scoring.fmtScore(sc.jump) + ' · 铅球 ' + Scoring.fmtScore(sc.shot) + ' · 总分 ' + (sc.total == null ? '—' : Scoring.fmtScore(sc.total));
+    function readModalVals() {
+      return {
+        s100: $('#editRS100', box).value,
+        jump: $('#editRJump', box).value,
+        shot: $('#editRShot', box).value,
+        specialKey: $('#editRSpecialKey', box).value,
+        specialVal: $('#editRSpecialVal', box).value
+      };
     }
-    ['#editRS100', '#editRJump', '#editRShot'].forEach(sel => $(sel, box).addEventListener('input', preview));
+    function preview() {
+      const std = $('#editRStandard', box).value;
+      $('#editRSpWrap', box).style.display = std === '2028' ? '' : 'none';
+      const vals = readModalVals();
+      const spDef = specialDef(vals.specialKey);
+      const tipEl = $('.special-edit-tip', box);
+      if (tipEl) tipEl.textContent = spDef.tip;
+      const f = computeScoreFields(vals, stu.gender, std);
+      if (std === '2028') {
+        $('#editRPreview', box).innerHTML = '按 ' + esc(stu.gender || '男') + ' 表查分：素质 <b>' + (f.s100Score ?? '—') + '</b> + <b>' + (f.jumpScore ?? '—') + '</b> + <b>' + (f.shotScore ?? '—') + '</b>（小计 ' + (f.qualitySubtotal ?? '—') + '/180）＋ 专项(' + esc(spDef.name) + ') <b>' + (f.specialScore ?? '—') + '/120</b> = <span style="font-size:16px" class="text-primary">总分 ' + (f.total == null ? '—' : f.total) + '/300</span>' + (f.spInvalid ? '<br><span style="color:#DC2626">三级跳远仅限男生，请改选专项</span>' : '') + (f.total != null && !f.complete ? '<br><span style="color:#D97706">提示：4项未全部录入，当前显示为已录项合计</span>' : '');
+      } else {
+        $('#editRPreview', box).textContent = '旧标准得分预览：100米 ' + Scoring.fmtScore(f.s100Score) + ' · 跳远 ' + Scoring.fmtScore(f.jumpScore) + ' · 铅球 ' + Scoring.fmtScore(f.shotScore) + ' · 总分 ' + (f.total == null ? '—' : Scoring.fmtScore(f.total)) + '/150';
+      }
+    }
+    ['#editRS100', '#editRJump', '#editRShot', '#editRSpecialVal'].forEach(sel => $(sel, box).addEventListener('input', preview));
+    ['#editRSpecialKey', '#editRStandard'].forEach(sel => $(sel, box).addEventListener('change', preview));
     preview();
     $('#editRCancel', box).onclick = closeModal;
     $('#editROK', box).onclick = () => {
       const date = $('#editRDate', box).value || r.date;
-      const target = $('#editRS100', box).value.trim() || $('#editRJump', box).value.trim() || $('#editRShot', box).value.trim() || $('#editRNote', box).value.trim();
+      const std = $('#editRStandard', box).value;
+      const vals = readModalVals();
+      const note = $('#editRNote', box).value.trim();
+      const hasAny = vals.s100.trim() || vals.jump.trim() || vals.shot.trim() || note || (std === '2028' && vals.specialVal.trim());
       if (date !== r.date && findScore(r.studentId, date)) {
         toast('该学生当天已有成绩记录，请直接编辑那条'); return;
       }
+      if (std === '2028' && stu.gender === '女' && vals.specialKey === 'triple' && Scoring.toNum(vals.specialVal) !== null) {
+        toast('三级跳远仅限男生，请改选其他专项'); return;
+      }
       db.scores = db.scores.filter(x => x.id !== r.id);
-      if (target) upsertScore(r.studentId, date, { s100: $('#editRS100', box).value, jump: $('#editRJump', box).value, shot: $('#editRShot', box).value }, $('#editRNote', box).value);
+      if (hasAny) upsertScore(r.studentId, date, vals, note, { standard: std });
+      if (std === '2028' && vals.specialKey) stu.specialEvent = vals.specialKey;
       saveDB(); closeModal(); toast('已更新'); render();
     };
   }
@@ -1418,7 +1737,7 @@
       input.parentNode.insertBefore(wrap, input.nextSibling);
       const sync = () => {
         display.value = input.value || '';
-        display.placeholder = (input.id === 'histDate') ? '全部日期' : '请选择日期';
+        display.placeholder = input.dataset.datePlaceholder || ((input.id === 'histDate') ? '全部日期' : '请选择日期');
       };
       input.addEventListener('change', sync);
       input.addEventListener('input', sync);
@@ -1513,19 +1832,34 @@
       $$('[data-day]', container).forEach(b => b.onclick = () => selectDate(b.dataset.day));
     }
 
+    let editorStd = null;
     function renderEditor() {
       clearTimeout(delTimer);
       const r = findScore(sid, selDate);
+      editorStd = r ? (is2028Rec(r) ? '2028' : 'legacy') : '2028';
+      drawEditorForm(r);
+    }
+    function drawEditorForm(r) {
       const ed = $('#' + p + 'editor', container);
+      const spKey0 = (r && r.specialKey) || (getStudent(sid) || {}).specialEvent || 't200';
+      const sp0 = specialDef(spKey0);
       ed.innerHTML =
         '<div class="day-top">' +
           '<input type="date" class="day-date-input" id="' + p + 'date" value="' + esc(selDate) + '">' +
           '<span class="tag ' + (r ? 'tag-male' : '') + '" id="' + p + 'badge">' + (r ? '已录成绩' : '可补录') + '</span>' +
         '</div>' +
-        '<div class="col-3">' +
+        '<div class="row" style="margin-top:8px;justify-content:space-between;align-items:center">' +
+          '<span class="small bold">' + (editorStd === '2028' ? '2028新政策（满分300）' : '旧标准三项（满分150）') + '</span>' +
+          '<button type="button" class="btn btn-sm btn-light" id="' + p + 'swapstd">' + (editorStd === '2028' ? '转旧标准格式' : '改用2028新政') + '</button>' +
+        '</div>' +
+        '<div class="col-3 mt8">' +
           '<div><label class="field-label">100米(秒)</label><input type="text" inputmode="decimal" class="de-val" data-k="s100" value="' + (r && r.s100 != null ? esc(r.s100) : '') + '" placeholder="—"></div>' +
-          '<div><label class="field-label">跳远(米)</label><input type="text" inputmode="decimal" class="de-val" data-k="jump" value="' + (r && r.jump != null ? esc(r.jump) : '') + '" placeholder="—"></div>' +
-          '<div><label class="field-label">铅球(米)</label><input type="text" inputmode="decimal" class="de-val" data-k="shot" value="' + (r && r.shot != null ? esc(r.shot) : '') + '" placeholder="—"></div>' +
+          '<div><label class="field-label">立定跳远(米)</label><input type="text" inputmode="decimal" class="de-val" data-k="jump" value="' + (r && r.jump != null ? esc(r.jump) : '') + '" placeholder="—"></div>' +
+          '<div><label class="field-label">素质铅球(米)</label><input type="text" inputmode="decimal" class="de-val" data-k="shot" value="' + (r && r.shot != null ? esc(r.shot) : '') + '" placeholder="—"></div>' +
+        '</div>' +
+        '<div class="de-sp-wrap mt8" style="display:' + (editorStd === '2028' ? '' : 'none') + '">' +
+          '<label class="field-label">专项项目（8选1）</label><select id="' + p + 'spkey">' + specialSelectOptionsHTML(spKey0, currentGender()) + '</select>' +
+          '<label class="field-label mt8">' + esc(sp0.name) + '专项成绩（<span class="de-sp-unit">' + sp0.unit + '</span>）</label><input type="text" inputmode="decimal" id="' + p + 'spval" value="' + (r && r.specialVal != null ? esc(r.specialVal) : '') + '" placeholder="' + esc(sp0.placeholder) + '">' +
         '</div>' +
         '<input type="text" class="de-note mt8" id="' + p + 'note" placeholder="备注（选填）" value="' + esc(r ? (r.note || '') : '') + '">' +
         '<div class="small" id="' + p + 'prev" style="margin:7px 0;color:var(--primary);font-weight:600"></div>' +
@@ -1537,15 +1871,45 @@
       const readVals = () => {
         const out = {};
         $$('.de-val', ed).forEach(inp => { out[inp.dataset.k] = inp.value.trim(); });
+        const spk = $('#' + p + 'spkey', ed);
+        const spv = $('#' + p + 'spval', ed);
+        if (spk) out.specialKey = spk.value;
+        if (spv) out.specialVal = spv.value.trim();
         return out;
       };
       function updatePreview() {
         const v = readVals();
-        const sc = Scoring.calcAll(v.s100, v.jump, v.shot, currentGender());
-        $('#' + p + 'prev', ed).textContent = '得分预览：100米 ' + Scoring.fmtScore(sc.s100) + ' · 跳远 ' + Scoring.fmtScore(sc.jump) + ' · 铅球 ' + Scoring.fmtScore(sc.shot) + ' · 总分 ' + (sc.total == null ? '—' : Scoring.fmtScore(sc.total));
+        const f = computeScoreFields(v, currentGender(), editorStd);
+        if (editorStd === '2028') {
+          const sd = specialDef(v.specialKey);
+          $('#' + p + 'prev', ed).textContent = '素质 ' + (f.s100Score ?? '—') + '+' + (f.jumpScore ?? '—') + '+' + (f.shotScore ?? '—') + ' ＋ ' + sd.name + '专项 ' + (f.specialScore ?? '—') + '/120 → ' + (f.spInvalid ? '女生不可选三级跳' : (f.total != null ? '总分 ' + f.total + '/300' : '—'));
+        } else {
+          const sc = Scoring.calcAll(v.s100, v.jump, v.shot, currentGender());
+          $('#' + p + 'prev', ed).textContent = '旧标准得分预览：100米 ' + Scoring.fmtScore(sc.s100) + ' · 跳远 ' + Scoring.fmtScore(sc.jump) + ' · 铅球 ' + Scoring.fmtScore(sc.shot) + ' · 总分 ' + (sc.total == null ? '—' : Scoring.fmtScore(sc.total));
+        }
       }
       $$('.de-val', ed).forEach(inp => inp.addEventListener('input', updatePreview));
+      const spvInp = $('#' + p + 'spval', ed);
+      if (spvInp) spvInp.addEventListener('input', updatePreview);
+      const spkSel = $('#' + p + 'spkey', ed);
+      if (spkSel) spkSel.addEventListener('change', () => {
+        const sd = specialDef(spkSel.value);
+        const lbl = sd.name + '专项成绩（' + sd.unit + '）';
+        const lab = spvInp ? spvInp.previousElementSibling : null;
+        if (lab && lab.tagName === 'LABEL') lab.textContent = lbl;
+        if (spvInp) spvInp.placeholder = sd.placeholder;
+        updatePreview();
+      });
       updatePreview();
+      enhanceSelects(ed);
+      enhanceDateInputs(ed);
+
+      $('#' + p + 'swapstd', ed).onclick = () => {
+        const keep = readVals();
+        editorStd = editorStd === '2028' ? 'legacy' : '2028';
+        const fake = Object.assign({}, r || {}, keep, { specialVal: keep.specialVal === '' ? null : keep.specialVal });
+        drawEditorForm(fake);
+      };
 
       $('#' + p + 'date', ed).onchange = e => {
         const nd = e.target.value || selDate;
@@ -1556,23 +1920,23 @@
         const d = $('#' + p + 'date', ed).value || selDate;
         const v = readVals();
         const note = $('#' + p + 'note', ed).value.trim();
-        if (Scoring.toNum(v.s100) === null && Scoring.toNum(v.jump) === null && Scoring.toNum(v.shot) === null && !note) {
-          toast('三项成绩为空，如需清除请点「删除」'); return;
+        if (Scoring.toNum(v.s100) === null && Scoring.toNum(v.jump) === null && Scoring.toNum(v.shot) === null && (editorStd !== '2028' || Scoring.toNum(v.specialVal) === null) && !note) {
+          toast('成绩为空，如需清除请点「删除」'); return;
+        }
+        if (editorStd === '2028' && currentGender() === '女' && v.specialKey === 'triple' && Scoring.toNum(v.specialVal) !== null) {
+          toast('三级跳远仅限男生，请改选其他专项'); return;
         }
         const other = findScore(sid, d);
-        if (other && other !== r) {
+        if (other && (!r || other.id !== r.id)) {
           toast(d + ' 已有成绩记录，已打开当天记录，可直接修改');
           selectDate(d);
           return;
         }
-        upsertScore(sid, d, v, note);
+        upsertScore(sid, d, v, note, { standard: editorStd });
         saveDB();
         // 若该日期正是成绩录入页当前打开的日期，同步刷新录入页草稿与卡片
         if (ui.entryDraftDate === d) {
-          const nr = findScore(sid, d);
-          ui.entryDraft[sid] = nr
-            ? { s100: nr.s100 == null ? '' : String(nr.s100), jump: nr.jump == null ? '' : String(nr.jump), shot: nr.shot == null ? '' : String(nr.shot), note: nr.note || '' }
-            : { s100: '', jump: '', shot: '', note: '' };
+          ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), findScore(sid, d));
           if (ui.tab === 'scores' && ui.scoreMode === 'entry' && $('#entryCards')) renderEntryCardsOnly();
         }
         selDate = d; ym = d.slice(0, 7);
@@ -1595,15 +1959,14 @@
         clearTimeout(delTimer);
         db.scores = db.scores.filter(x => !(x.studentId === sid && x.date === selDate));
         saveDB();
-        if (ui.entryDraftDate === selDate && ui.entryDraft[sid]) {
-          ui.entryDraft[sid] = { s100: '', jump: '', shot: '', note: '' };
+        if (ui.entryDraftDate === selDate) {
+          ui.entryDraft[sid] = defaultDraftFor(getStudent(sid), null);
           if (ui.tab === 'scores' && ui.scoreMode === 'entry' && $('#entryCards')) renderEntryCardsOnly();
         }
         renderCells(); renderEditor();
         if (opts && opts.onSaved) opts.onSaved();
         toast('已删除当天成绩');
       };
-      enhanceDateInputs(ed);
     }
 
     function renderAll() { renderCells(); renderEditor(); }
@@ -1634,7 +1997,8 @@
         '<div class="stat-box"><div class="num text-primary">' + (pb.bestJump == null ? '—' : fmtNum(pb.bestJump)) + '</div><div class="lbl">跳远最远(米)</div></div>' +
         '<div class="stat-box"><div class="num text-primary">' + (pb.bestShot == null ? '—' : fmtNum(pb.bestShot)) + '</div><div class="lbl">铅球最远(米)</div></div>' +
       '</div>' +
-      '<div class="small mt8">共测试 ' + pb.count + ' 次 · 最高总分 ' + (pb.bestTotal == null ? '—' : Scoring.fmtScore(pb.bestTotal)) + ' 分</div>' +
+      '<div class="small mt8">共测试 ' + pb.count + ' 次 · ' +
+        (pb.bestTotal2028 != null ? '2028新政最高总分 <b class="text-primary">' + pb.bestTotal2028 + '</b>/300 分' : '旧标准最高总分 ' + (pb.bestTotal == null ? '—' : Scoring.fmtScore(pb.bestTotal)) + '/150 分') + '</div>' +
       '<div class="card-title mt12">点名出勤概况（已点名 ' + (attP + attA + attL) + ' 次）</div>' +
       '<div class="row small"><span class="text-green bold">出勤 ' + attP + '</span><span class="text-red bold">缺勤 ' + attA + '</span><span class="text-amber bold">请假 ' + attL + '</span></div>';
   }
@@ -1881,6 +2245,7 @@
         '<div><label class="field-label">班级 / 训练组</label><input type="text" id="stuFGroup" value="' + esc(stu.group || '') + '" placeholder="如：高三(2)班" list="groupDatalist"></div>' +
       '</div>' +
       '<datalist id="groupDatalist">' + groupsList().map(g => '<option value="' + esc(g) + '"></option>').join('') + '</datalist>' +
+      '<label class="field-label mt12">学生默认专项（2028新政策 8选1）</label><select id="stuFSpecial">' + specialSelectOptionsHTML(stu.specialEvent || 't200', stu.gender) + '</select>' +
       '<label class="field-label mt12">备注</label><input type="text" id="stuFNote" value="' + esc(stu.note || '') + '" placeholder="选填">' +
       (sid ? '<div class="card-title mt12">成绩日历（修改成绩直接点日历里的保存）</div><p class="hint" style="margin:0 0 8px">上方姓名、性别、班级点底部「保存」生效；日历里改成绩请点「保存该日成绩」单独保存。</p><div id="editStuCalMount"></div>' : '') +
       '<div class="modal-actions"><button class="btn btn-light" id="stuFCancel">取消</button><button class="btn btn-primary" id="stuFOk">保存</button></div>');
@@ -1897,19 +2262,18 @@
       const gender = $('#stuFGender', box).value;
       const group = $('#stuFGroup', box).value.trim();
       const note = $('#stuFNote', box).value.trim();
+      const specialEvent = $('#stuFSpecial', box).value || 't200';
+      if (gender === '女' && specialEvent === 'triple') { toast('三级跳远仅限男生，请为该女生选择其他专项'); return; }
       const dup = db.students.find(s => s.name === name && s.group === group && s.id !== sid);
       if (dup) { toast('同班级已有同名学生「' + name + '」'); return; }
       if (sid) {
-        Object.assign(stu, { name, gender, group, note });
+        Object.assign(stu, { name, gender, group, note, specialEvent });
         // 性别改变后重算该生历史成绩得分
         db.scores.forEach(r => {
-          if (r.studentId === sid) {
-            const sc = Scoring.calcAll(r.s100, r.jump, r.shot, gender);
-            r.s100Score = sc.s100; r.jumpScore = sc.jump; r.shotScore = sc.shot; r.total = sc.total;
-          }
+          if (r.studentId === sid) recalcRecordInPlace(r, gender);
         });
       } else {
-        db.students.push({ id: uid(), name, gender, group, note, createdAt: Date.now() });
+        db.students.push({ id: uid(), name, gender, group, note, specialEvent, createdAt: Date.now() });
       }
       saveDB(); closeModal(); toast('已保存学生'); render();
     };
@@ -3099,12 +3463,36 @@
 
   // ---------- 数据导入导出模块 ----------
   function renderData(main) {
+    const validGroups = groupsList();
+    if (ui.exportGroup !== '__ALL__' && ui.exportGroup !== '__NONE__' && !validGroups.includes(ui.exportGroup)) ui.exportGroup = '__ALL__';
+    if (ui.exportGroup === '__NONE__' && !db.students.some(st => !st.group)) ui.exportGroup = '__ALL__';
+    const sheetDefs = [
+      ['roster', '学生名单'], ['scores', '成绩记录'], ['pb', '个人最好成绩'],
+      ['attDetail', '点名明细'], ['attSummary', '出勤统计']
+    ];
     main.innerHTML =
       '<div class="card">' +
-        '<div class="card-title">导出 Excel</div>' +
-        '<div class="btn-bar"><button class="btn btn-primary btn-block" id="expAllBtn">导出完整数据包 Excel</button></div>' +
-        '<p class="hint">包含：学生名单、成绩记录（含单项分和总分）、个人最好成绩、点名明细、出勤统计 共 5 个工作表。</p>' +
+        '<div class="card-title">按需导出 Excel</div>' +
+        '<label class="field-label">按班级导出</label>' +
+        '<div style="margin-bottom:10px"><select id="expGroup">' + groupOptionsHTML(ui.exportGroup, '全部班级/组别（全部学生）') + '</select></div>' +
+        '<div class="field-label">选择导出内容（可自由组合）</div>' +
+        '<div class="exp-check-grid">' + sheetDefs.map(d =>
+          '<label class="checkbox-row exp-check-item"><input type="checkbox" class="exp-sheet-check" data-sheet="' + d[0] + '"' + (ui.exportSheets[d[0]] !== false ? ' checked' : '') + '><span>' + d[1] + '</span></label>'
+        ).join('') + '</div>' +
+        '<div class="row" style="align-items:flex-start">' +
+          '<div class="grow" style="min-width:0"><label class="field-label">开始日期（可选）</label><input type="date" id="expStartDate" data-date-title="开始日期" data-date-clearable="1" data-date-placeholder="全部日期" value="' + esc(ui.exportStart) + '"></div>' +
+          '<div class="grow" style="min-width:0"><label class="field-label">结束日期（可选）</label><input type="date" id="expEndDate" data-date-title="结束日期" data-date-clearable="1" data-date-placeholder="全部日期" value="' + esc(ui.exportEnd) + '"></div>' +
+        '</div>' +
+        '<div class="filter-chips" style="margin-bottom:6px">' +
+          '<button type="button" class="chip exp-range-chip' + (!ui.exportStart && !ui.exportEnd ? ' active' : '') + '" data-range="all">全部日期</button>' +
+          '<button type="button" class="chip exp-range-chip" data-range="month">本月</button>' +
+          '<button type="button" class="chip exp-range-chip" data-range="30d">近30天</button>' +
+        '</div>' +
+        '<p class="hint" style="margin-top:2px">日期范围同时作用于「成绩记录」和「点名明细 / 出勤统计」；个人最好成绩按所选日期范围内的成绩统计，留空为全部。</p>' +
+        '<div id="expScopePreview" class="exp-preview"></div>' +
+        '<button class="btn btn-primary btn-block" id="expAllBtn">导出所选内容 Excel</button>' +
         '<div class="divider"></div>' +
+        '<div class="field-label">快捷导出（同样按上方班级与日期范围）</div>' +
         '<div class="btn-bar"><button class="btn btn-outline" id="expScoresBtn">仅导出成绩表</button><button class="btn btn-outline" id="expAttBtn">仅导出点名表</button></div>' +
         '<div class="btn-bar" style="margin-bottom:0"><button class="btn btn-light btn-block" id="expTemplateBtn">下载学生名单导入模板</button></div>' +
         '<p class="hint">导出的文件保存在手机「文档 / 体训助手」文件夹，也可直接分享到微信或电脑。</p>' +
@@ -3118,8 +3506,8 @@
 
       '<div class="card">' +
         '<div class="card-title">备份与恢复</div>' +
-        '<div class="btn-bar"><button class="btn btn-navy" id="backupBtn">导出备份</button><button class="btn btn-light" id="restoreBtn">恢复备份</button></div>' +
-        '<p class="hint">数据只保存在本机。卸载 App 或清除应用数据前，建议先点「导出备份」保存 .json 文件，换手机也可通过备份恢复。</p>' +
+        '<div class="btn-bar"><button class="btn btn-navy" id="backupBtn">导出完整备份(.json)</button><button class="btn btn-light" id="restoreBtn">恢复备份</button></div>' +
+        '<p class="hint">JSON 备份始终包含全部班级的名单、成绩、点名以及学生版个人档案记录，不受上方班级筛选影响。数据只保存在本机，卸载 App 或清除数据前建议先备份。</p>' +
         '<div class="divider"></div>' +
         '<button class="btn btn-danger btn-block" id="wipeBtn">清空全部数据</button>' +
       '</div>' +
@@ -3133,9 +3521,47 @@
           '</table></div>' : '') +
       '</div>';
 
-    $('#expAllBtn').onclick = exportFullWorkbook;
-    $('#expScoresBtn').onclick = () => exportScoresExcel(db.scores, '成绩记录');
-    $('#expAttBtn').onclick = () => exportAttendanceFull();
+    const updatePreview = () => {
+      const box = $('#expScopePreview', main);
+      if (!box) return;
+      const sc = getExportScopeData();
+      const groupText = exportGroupLabel(ui.exportGroup);
+      const dateText = (ui.exportStart || ui.exportEnd)
+        ? ((ui.exportStart || '不限') + ' 至 ' + (ui.exportEnd || '不限'))
+        : '全部日期';
+      const attRecCount = sc.attDates.reduce((sum, d) => sum + Object.keys(db.attendance[d] || {}).filter(sid => sc.studentIds.has(sid)).length, 0);
+      box.innerHTML = '<div class="exp-preview-title">当前导出范围预览</div>' +
+        '<div class="exp-preview-line">班级：<b>' + esc(groupText) + '</b> · 学生 <b>' + sc.students.length + '</b> 人 · ' + esc(dateText) + '</div>' +
+        '<div class="exp-preview-line">成绩 <b>' + sc.scores.length + '</b> 条 · 已点考勤记录 <b>' + attRecCount + '</b> 条（涉及 ' + sc.attDates.length + ' 个点名日）</div>';
+    };
+    $$('.exp-sheet-check', main).forEach(chk => {
+      chk.onchange = () => { ui.exportSheets[chk.dataset.sheet] = chk.checked; };
+    });
+    $('#expGroup', main).onchange = e => { ui.exportGroup = e.target.value; updatePreview(); };
+    $('#expStartDate', main).onchange = e => { ui.exportStart = e.target.value || ''; updatePreview(); };
+    $('#expEndDate', main).onchange = e => { ui.exportEnd = e.target.value || ''; updatePreview(); };
+    $$('.exp-range-chip', main).forEach(btn => {
+      btn.onclick = () => {
+        const kind = btn.dataset.range;
+        if (kind === 'all') { ui.exportStart = ''; ui.exportEnd = ''; }
+        else if (kind === 'month') { ui.exportStart = todayStr().slice(0, 7) + '-01'; ui.exportEnd = todayStr(); }
+        else if (kind === '30d') {
+          const end = new Date(); const start = new Date(); start.setDate(start.getDate() - 29);
+          const fmt = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+          ui.exportStart = fmt(start); ui.exportEnd = fmt(end);
+        }
+        $('#expStartDate', main).value = ui.exportStart;
+        $('#expEndDate', main).value = ui.exportEnd;
+        $('#expStartDate', main).dispatchEvent(new Event('input', { bubbles: true }));
+        $('#expEndDate', main).dispatchEvent(new Event('input', { bubbles: true }));
+        updatePreview();
+      };
+    });
+    updatePreview();
+
+    $('#expAllBtn').onclick = () => exportCustomWorkbook();
+    $('#expScoresBtn').onclick = () => exportCustomWorkbook({ scores: true });
+    $('#expAttBtn').onclick = () => exportCustomWorkbook({ attDetail: true, attSummary: true });
     $('#expTemplateBtn').onclick = () => {
       const wb = makeWorkbook();
       addSheet(wb, '学生名单', [['序号', '姓名', '性别', '班级/组别', '备注'], [1, '张三', '男', '高三(2)班', ''], [2, '李四', '女', '高三(2)班', '']], [8, 14, 8, 16, 24]);
@@ -3169,10 +3595,15 @@
   }
 
   function scoresToAOA(recs) {
-    const aoa = [['日期', '姓名', '性别', '100米(秒)', '立定跳远(米)', '原地推铅球(米)', '100米得分', '跳远得分', '铅球得分', '总分(三项)', '班级/组别', '备注']];
+    const aoa = [['日期', '姓名', '性别', '100米(秒)', '立定跳远(米)', '原地推铅球(米)', '100米得分', '跳远得分', '铅球得分', '总分', '班级/组别', '备注', '评分标准', '专项项目', '专项成绩', '专项单位', '专项得分', '素质小计', '总分满分']];
     recs.slice().sort((a, b) => b.date.localeCompare(a.date)).forEach(r => {
       const s = getStudent(r.studentId) || { name: '', gender: '', group: '' };
-      aoa.push([r.date, s.name, s.gender || '', r.s100, r.jump, r.shot, r.s100Score, r.jumpScore, r.shotScore, r.total, s.group || '', r.note || '']);
+      const is28 = is2028Rec(r);
+      aoa.push([
+        r.date, s.name, s.gender || '', r.s100, r.jump, r.shot, r.s100Score, r.jumpScore, r.shotScore, r.total, s.group || '', r.note || '',
+        is28 ? '2028新政策' : '旧标准150分', is28 ? specialNameOf(r.specialKey) : '', is28 ? r.specialVal : '', is28 ? specialUnitOf(r.specialKey) : '',
+        is28 ? r.specialScore : '', is28 ? (r.qualitySubtotal != null ? r.qualitySubtotal : null) : null, is28 ? 300 : 150
+      ]);
     });
     return aoa;
   }
@@ -3180,14 +3611,63 @@
   function exportScoresExcel(recs, baseName) {
     if (!recs || recs.length === 0) { toast('没有可导出的成绩记录'); return; }
     const wb = makeWorkbook();
-    addSheet(wb, '成绩记录', scoresToAOA(recs), [13, 10, 6, 11, 12, 14, 10, 10, 10, 11, 14, 20]);
+    addSheet(wb, '成绩记录', scoresToAOA(recs), [13, 10, 6, 11, 12, 14, 10, 10, 10, 10, 14, 20, 12, 12, 10, 9, 10, 10, 10]);
     saveWorkbook(wb, (baseName || '成绩记录') + '_' + stampStr() + '.xlsx');
   }
 
-  function attendanceSummaryAOA() {
-    const sortedDates = Object.keys(db.attendance).filter(d => Object.keys(db.attendance[d] || {}).length > 0).sort();
+  function inExportDateRange(dateStr, start, end) {
+    if (start && dateStr < start) return false;
+    if (end && dateStr > end) return false;
+    return true;
+  }
+
+  function exportGroupLabel(group) {
+    if (group === '__NONE__') return '未分组';
+    if (group === '__ALL__' || !group) return '全部班级';
+    return group;
+  }
+
+  function getExportScopeData() {
+    const students = filterByGroup(db.students, ui.exportGroup);
+    const studentIds = new Set(students.map(s => s.id));
+    const scores = db.scores.filter(r => studentIds.has(r.studentId) && inExportDateRange(r.date, ui.exportStart, ui.exportEnd));
+    const attDates = Object.keys(db.attendance).filter(d =>
+      inExportDateRange(d, ui.exportStart, ui.exportEnd) &&
+      Object.keys(db.attendance[d] || {}).some(sid => studentIds.has(sid))
+    ).sort();
+    return { students, studentIds, scores, attDates };
+  }
+
+  function rosterAOA(students) {
+    const aoa = [['序号', '姓名', '性别', '班级/组别', '备注']];
+    students.forEach((s, i) => aoa.push([i + 1, s.name, s.gender || '', s.group || '', s.note || '']));
+    return aoa;
+  }
+
+  function pbAOAFromScores(students, scores) {
+    const byStudent = {};
+    scores.forEach(r => { (byStudent[r.studentId] || (byStudent[r.studentId] = [])).push(r); });
+    const aoa = [['姓名', '性别', '班级/组别', '测试次数', '100米最快(秒)', '立定跳远最远(米)', '原地推铅球最远(米)', '最高总分(新旧混合取最大值)', '2028最高总分(满分300)']];
+    students.forEach(s => {
+      const recs = byStudent[s.id] || [];
+      let best100 = null, bestJump = null, bestShot = null, bestTotal = null, bestTotal28 = null;
+      recs.forEach(r => {
+        if (r.s100 !== null && r.s100 !== undefined && (best100 === null || r.s100 < best100)) best100 = r.s100;
+        if (r.jump !== null && r.jump !== undefined && (bestJump === null || r.jump > bestJump)) bestJump = r.jump;
+        if (r.shot !== null && r.shot !== undefined && (bestShot === null || r.shot > bestShot)) bestShot = r.shot;
+        if (r.total !== null && r.total !== undefined && (bestTotal === null || r.total > bestTotal)) bestTotal = r.total;
+        if (is2028Rec(r) && r.total !== null && r.total !== undefined && (bestTotal28 === null || r.total > bestTotal28)) bestTotal28 = r.total;
+      });
+      aoa.push([s.name, s.gender || '', s.group || '', recs.length, best100, bestJump, bestShot, bestTotal, bestTotal28]);
+    });
+    return aoa;
+  }
+
+  function attendanceSummaryAOA(students, sortedDates) {
+    students = students || db.students;
+    if (!sortedDates) sortedDates = Object.keys(db.attendance).filter(d => Object.keys(db.attendance[d] || {}).length > 0).sort();
     const aoa = [['姓名', '性别', '班级/组别', '出勤次数', '缺勤次数', '请假次数', '未点次数', '有考勤记录的日期数', '备注']];
-    db.students.forEach(s => {
+    students.forEach(s => {
       let p = 0, a = 0, l = 0, u = 0;
       sortedDates.forEach(d => {
         const st = attStatus(d, s.id);
@@ -3198,22 +3678,16 @@
     return aoa;
   }
 
-  function exportAttendanceFull() {
-    const wb = makeWorkbook();
-    const detail = [['日期', '姓名', '班级/组别', '状态', '备注']];
-    const dates = Object.keys(db.attendance).sort().reverse();
-    dates.forEach(d => {
-      db.students.forEach(s => {
-        const st = attStatus(d, s.id);
-        detail.push([d, s.name, s.group || '', st, attNote(d, s.id)]);
-      });
+  function attendanceDetailAOA(students, dates) {
+    const detail = [['日期', '姓名', '班级/组别', '考勤状态', '备注']];
+    dates.slice().sort().reverse().forEach(d => {
+      students.forEach(s => detail.push([d, s.name, s.group || '', attStatus(d, s.id), attNote(d, s.id)]));
     });
-    addSheet(wb, '点名明细', detail, [13, 12, 16, 10, 24]);
-    addSheet(wb, '出勤统计', attendanceSummaryAOA(), [12, 8, 16, 10, 10, 10, 10, 16, 20]);
-    saveWorkbook(wb, '体育课点名记录_' + stampStr() + '.xlsx');
+    return detail;
   }
 
   function exportAttendanceDetailExcel(items, baseName) {
+    if (!items || items.length === 0) { toast('没有可导出的点名记录'); return; }
     const wb = makeWorkbook();
     const aoa = [['日期', '姓名', '性别', '班级/组别', '考勤状态', '备注']];
     items.forEach(it => aoa.push([it.date, it.student.name, it.student.gender || '', it.student.group || '', it.status, it.note || '']));
@@ -3221,31 +3695,56 @@
     saveWorkbook(wb, (baseName || '点名记录') + '.xlsx');
   }
 
-  function exportFullWorkbook() {
+  function exportCustomWorkbook(presetOnly) {
+    const start = ui.exportStart || '', end = ui.exportEnd || '';
+    if (start && end && start > end) { toast('开始日期不能晚于结束日期，请重新选择'); return; }
+    const only = presetOnly || null;
+    const sel = only ? {
+      roster: !!only.roster, scores: !!only.scores, pb: !!only.pb,
+      attDetail: !!only.attDetail, attSummary: !!only.attSummary
+    } : {
+      roster: ui.exportSheets.roster !== false, scores: ui.exportSheets.scores !== false,
+      pb: ui.exportSheets.pb !== false, attDetail: ui.exportSheets.attDetail !== false,
+      attSummary: ui.exportSheets.attSummary !== false
+    };
+    if (!sel.roster && !sel.scores && !sel.pb && !sel.attDetail && !sel.attSummary) {
+      toast('请至少勾选一项要导出的内容'); return;
+    }
+    const sc = getExportScopeData();
+    if (sc.students.length === 0) { toast('所选班级暂无学生，无法导出'); return; }
+    if (!sel.roster && !sel.pb && (sel.scores || sel.attDetail || sel.attSummary)) {
+      if (sel.scores && !sel.attDetail && !sel.attSummary && sc.scores.length === 0) { toast('所选班级与日期范围内没有成绩记录'); return; }
+      if (!sel.scores && sel.attDetail && sc.attDates.length === 0) { toast('所选班级与日期范围内没有点名记录'); return; }
+    }
+
     const wb = makeWorkbook();
-    const rosterAOA = [['序号', '姓名', '性别', '班级/组别', '备注']];
-    db.students.forEach((s, i) => rosterAOA.push([i + 1, s.name, s.gender || '', s.group || '', s.note || '']));
-    addSheet(wb, '学生名单', rosterAOA, [8, 12, 8, 16, 24]);
-    addSheet(wb, '成绩记录', scoresToAOA(db.scores), [13, 10, 6, 11, 12, 14, 10, 10, 10, 11, 14, 20]);
+    const sheetNames = [];
+    if (sel.roster) { addSheet(wb, '学生名单', rosterAOA(sc.students), [8, 12, 8, 16, 24]); sheetNames.push('学生名单'); }
+    if (sel.scores) { addSheet(wb, '成绩记录', scoresToAOA(sc.scores), [13, 10, 6, 11, 12, 14, 10, 10, 10, 11, 14, 20]); sheetNames.push('成绩记录'); }
+    if (sel.pb) { addSheet(wb, '个人最好成绩', pbAOAFromScores(sc.students, sc.scores), [12, 8, 16, 10, 14, 16, 18, 10]); sheetNames.push('个人最好成绩'); }
+    if (sel.attDetail) { addSheet(wb, '点名明细', attendanceDetailAOA(sc.students, sc.attDates), [13, 12, 16, 11, 24]); sheetNames.push('点名明细'); }
+    if (sel.attSummary) { addSheet(wb, '出勤统计', attendanceSummaryAOA(sc.students, sc.attDates), [12, 8, 16, 10, 10, 10, 10, 16, 20]); sheetNames.push('出勤统计'); }
 
-    const pbAOA = [['姓名', '性别', '班级/组别', '测试次数', '100米最快(秒)', '立定跳远最远(米)', '原地推铅球最远(米)', '最高总分']];
-    db.students.forEach(s => {
-      const pb = studentPB(s.id);
-      pbAOA.push([s.name, s.gender || '', s.group || '', pb.count, pb.best100, pb.bestJump, pb.bestShot, pb.bestTotal]);
-    });
-    addSheet(wb, '个人最好成绩', pbAOA, [12, 8, 16, 10, 14, 16, 18, 10]);
-
-    const detail = [['日期', '姓名', '班级/组别', '考勤状态', '备注']];
-    Object.keys(db.attendance).sort().reverse().forEach(d => {
-      db.students.forEach(s => detail.push([d, s.name, s.group || '', attStatus(d, s.id), attNote(d, s.id)]));
-    });
-    addSheet(wb, '点名明细', detail, [13, 12, 16, 11, 24]);
-    addSheet(wb, '出勤统计', attendanceSummaryAOA(), [12, 8, 16, 10, 10, 10, 10, 16, 20]);
-    saveWorkbook(wb, '体训完整数据_' + stampStr() + '.xlsx');
+    const gLabel = exportGroupLabel(ui.exportGroup);
+    const dateTag = (start || end) ? ('_' + (start || '不限') + '至' + (end || '不限')) : '';
+    let prefix = '体训按需数据';
+    const count = sheetNames.length;
+    if (only && only.scores) prefix = '成绩记录';
+    else if (only && only.attDetail && !only.scores && !only.roster && !only.pb) prefix = '体育课点名记录';
+    else if (count === 5 && ui.exportGroup === '__ALL__' && !dateTag) prefix = '体训完整数据';
+    saveWorkbook(wb, prefix + '_' + gLabel + dateTag + '_' + stampStr() + '.xlsx');
   }
 
   function exportBackup() {
-    const content = JSON.stringify(db, null, 2);
+    const backupData = Object.assign({}, db, {
+      _studentData: {
+        profile: lsGetJSON(PROFILE_KEY, null),
+        selfSports: lsGetJSON(SELF_SPORTS_KEY, []),
+        selfCult: lsGetJSON(SELF_CULT_KEY, []),
+        customSchools: lsGetJSON(CUSTOM_SCHOOL_KEY, null)
+      }
+    });
+    const content = JSON.stringify(backupData, null, 2);
     saveBlobOrFile(content, '体训助手备份_' + stampStr() + '.json', 'application/json', 'text');
   }
 
@@ -3351,6 +3850,12 @@
         const ok = await confirmBox('从备份恢复？', '备份包含 ' + data.students.length + ' 名学生、' + data.scores.length + ' 条成绩。恢复后将覆盖当前本机数据。', '确认恢复', true);
         if (ok) {
           db = { version: 1, students: data.students, scores: data.scores, attendance: data.attendance || {} };
+          if (data._studentData && typeof data._studentData === 'object') {
+            if (data._studentData.profile) lsSetJSON(PROFILE_KEY, data._studentData.profile);
+            if (Array.isArray(data._studentData.selfSports)) lsSetJSON(SELF_SPORTS_KEY, data._studentData.selfSports);
+            if (Array.isArray(data._studentData.selfCult)) lsSetJSON(SELF_CULT_KEY, data._studentData.selfCult);
+            if (Array.isArray(data._studentData.customSchools)) lsSetJSON(CUSTOM_SCHOOL_KEY, data._studentData.customSchools);
+          }
           saveDB(); ui.entryDraftDate = ''; closeModal(); toast('备份恢复成功'); render();
         }
         return;
@@ -3481,8 +3986,7 @@
       db.scores.forEach(rec => {
         const stu = getStudent(rec.studentId);
         if (stu) {
-          const sc = Scoring.calcAll(rec.s100, rec.jump, rec.shot, stu.gender);
-          rec.s100Score = sc.s100; rec.jumpScore = sc.jump; rec.shotScore = sc.shot; rec.total = sc.total;
+          recalcRecordInPlace(rec, stu.gender);
         }
       });
       saveDB(); closeModal();
@@ -3512,6 +4016,9 @@
     const cJump = col(h => h.includes('跳远') || (h.includes('立定') && !h.includes('得分')));
     const cShot = col(h => h.includes('铅球') && !h.includes('得分'));
     const cNote = col(h => h.includes('备注'));
+    const cStd = col(h => h.includes('评分标准'));
+    const cSpKey = col(h => h === '专项项目' || h.includes('专项项目'));
+    const cSpVal = col(h => h === '专项成绩' || (h.includes('专项成绩') && !h.includes('得分') && !h.includes('标准')));
 
     const items = [];
     for (let i = hIdx + 1; i < mat.length; i++) {
@@ -3524,13 +4031,16 @@
       const s100 = Scoring.toNum(r[c100]);
       const jump = Scoring.toNum(r[cJump]);
       const shot = Scoring.toNum(r[cShot]);
-      if (s100 === null && jump === null && shot === null) continue;
-      items.push({ name, date, s100, jump, shot, note, gender: String(r[cGender] || '').includes('女') ? '女' : '男' });
+      const is28 = cStd >= 0 && String(r[cStd] || '').includes('2028');
+      const spVal = is28 && cSpVal >= 0 ? Scoring.toNum(r[cSpVal]) : null;
+      if (s100 === null && jump === null && shot === null && spVal === null) continue;
+      const spKey = is28 && cSpKey >= 0 ? (specialKeyFromLabel(r[cSpKey]) || 't200') : 't200';
+      items.push({ name, date, s100, jump, shot, specialKey: spKey, specialVal: spVal, standard: is28 ? '2028' : 'legacy', note, gender: String(r[cGender] || '').includes('女') ? '女' : '男' });
     }
     if (!items.length) { toast('没有识别到可导入的历史成绩（已自动跳过“示例”行）'); return; }
 
     const okPromise = confirmBox('导入 ' + items.length + ' 条历史成绩？',
-      '来源：' + sheetName + '。将按姓名匹配现有名单（没有的学生会自动新建），同一学生同一天已有成绩则覆盖，并按内置评分标准重新算分。', '开始导入');
+      '来源：' + sheetName + '。将按姓名匹配现有名单（没有的学生会自动新建），同一学生同一天已有成绩则覆盖。表格带「2028新政策」评分标准列的按2028含专项格式导入，其余按旧标准(满分150)导入。', '开始导入');
     okPromise.then(ok => {
       if (!ok) return;
       let addedStu = 0, saved = 0;
@@ -3542,7 +4052,8 @@
         } else if (!stu.gender && it.gender) {
           stu.gender = it.gender;
         }
-        upsertScore(stu.id, it.date, { s100: it.s100, jump: it.jump, shot: it.shot }, it.note);
+        if (it.standard === '2028' && it.specialKey) stu.specialEvent = it.specialKey;
+        upsertScore(stu.id, it.date, { s100: it.s100, jump: it.jump, shot: it.shot, specialKey: it.specialKey, specialVal: it.specialVal }, it.note, { standard: it.standard });
         saved++;
       });
       saveDB();
@@ -3578,12 +4089,12 @@
       '<div class="role-grid">' +
         '<button type="button" class="role-opt' + (ui.role === 'coach' ? ' on' : '') + '" data-setrole="coach">' +
           '<div class="ro-top"><span>教练界面</span><span class="ro-check">✓</span></div>' +
-          '<div class="ro-desc">点名考勤、三项成绩录入、名单管理</div></button>' +
+          '<div class="ro-desc">点名考勤、3+1成绩与专项录入、名单管理</div></button>' +
         '<button type="button" class="role-opt' + (ui.role === 'student' ? ' on' : '') + '" data-setrole="student">' +
           '<div class="ro-top"><span>学生界面</span><span class="ro-check">✓</span></div>' +
-          '<div class="ro-desc">个人档案、三项与文化、体育算分器、目标建议</div></button>' +
+          '<div class="ro-desc">个人档案、记录分数、文化分数</div></button>' +
       '</div>' +
-      '<p class="hint" style="margin:8px 0 0">教练与学生共用一台手机时可随时切换，两类数据分开保存互不影响。教练端不含算法算分器，需要算分时切到学生版使用。</p>' +
+      '<p class="hint" style="margin:8px 0 0">教练与学生共用一台手机时可随时切换，两类数据分开保存互不影响。学生版专注个人档案与体育/文化成绩记录。</p>' +
     '</div>';
   }
 
@@ -3605,11 +4116,11 @@
             '<div class="kpi-box k-purple"><div class="k-val">' + groups.length + '</div><div class="k-lbl">班级 / 分组数</div></div>' +
             '<div class="kpi-box ' + (doneCnt >= groupList.length && groupList.length > 0 ? 'k-green' : 'k-amber') + '"><div class="k-val">' + doneCnt + '/' + groupList.length + '</div><div class="k-lbl">今日已点名</div></div>' +
           '</div>' +
-          '<div class="set-row" style="cursor:default;padding-bottom:2px;border:none"><div class="set-sub" style="margin:0">班级、学生名单和 Excel 导入导出已统一收进「设置」。底部只保留成绩、点名、我的 3 个核心入口；算分功能请切换到学生版使用。</div></div>' +
+          '<div class="set-row" style="cursor:default;padding-bottom:2px;border:none"><div class="set-sub" style="margin:0">班级、学生名单和 Excel 导入导出已统一收进「设置」。底部只保留成绩、点名、我的 3 个核心入口；成绩录入已按2028新政策升级为3项素质+8选1专项（满分300）。</div></div>' +
         '</div>' +
         '<div class="card">' +
           '<div class="card-title">快捷工作入口</div>' +
-          setRowHTML('', ROW_ICONS.edit, '三项成绩录入', '输入自动查表算分 · 日历查历史 · 随时保存', 'id="myGoScores"') +
+          setRowHTML('', ROW_ICONS.edit, '成绩与专项录入', '3项素质+专项120分自动查表 · 日历查历史', 'id="myGoScores"') +
           setRowHTML('s-green', ROW_ICONS.check, '体育课点名', '手动点选出勤 · 固定记忆所选班级 · 导出点名表', 'id="myGoAtt"') +
         '</div>';
     } else {
@@ -3631,12 +4142,12 @@
             '</div>' +
           '</div>' +
           '<div class="kpi-strip">' +
-            '<div class="kpi-box k-blue"><div class="k-val">' + (sp && sp.total != null ? sp.total : '—') + '</div><div class="k-lbl">最近三项总分</div></div>' +
+            '<div class="kpi-box k-blue"><div class="k-val">' + (sp && sp.total != null ? sp.total : '—') + '</div><div class="k-lbl">最近体育总分</div></div>' +
             '<div class="kpi-box k-amber"><div class="k-val">' + (cu ? cu.score : '—') + '</div><div class="k-lbl">最近文化分</div></div>' +
             '<div class="kpi-box k-green"><div class="k-val" style="font-size:17px">' + esc(p.track.replace('类', '')) + '</div><div class="k-lbl">首选科类</div></div>' +
           '</div>' +
           '<div class="btn-bar"><button type="button" class="btn btn-primary grow" id="myEditProfileBtn">编辑我的资料</button>' +
-            '<button type="button" class="btn btn-light" id="myGoStuHome">进我的档案首页</button></div>' +
+            '<button type="button" class="btn btn-light" id="myGoStuHome">进个人档案</button></div>' +
         '</div>';
     }
 
@@ -3647,7 +4158,7 @@
           setRowHTML('s-amber', ROW_ICONS.data, '数据导入、导出与备份', 'Excel 导入成绩/名单 · 导出 Excel · 备份与恢复', 'id="myGoData"')
         : setRowHTML('s-amber', ROW_ICONS.data, '数据备份与恢复', '教练名单库备份恢复（个人档案存在本机本地存储）', 'id="myGoData"')) +
       setRowHTML('s-dark', ROW_ICONS.settings, '全部设置', '名单、导入导出、版本与院校收录说明', 'id="myGoSettings"') +
-      setRowHTML('s-purple', ROW_ICONS.info, '关于体训助手 v4.5', '功能说明 · 5 种算法速查 · 分数线来源口径', 'id="myGoAbout"') +
+      setRowHTML('s-purple', ROW_ICONS.info, '关于体训助手 v4.7', '2028新政策3+1评分 · 8项田径专项 · 版本说明', 'id="myGoAbout"') +
     '</div>';
 
     main.innerHTML = html;
@@ -3661,7 +4172,7 @@
     bindGo('#myGoSettings', () => openSettings('roster'));
     bindGo('#myGoAbout', () => openSettings('about'));
     bindGo('#myEditProfileBtn', () => openProfileModal());
-    bindGo('#myGoStuHome', () => setTab('stuHome'));
+    bindGo('#myGoStuHome', () => setTab('stuProfile'));
   }
 
   const SETTINGS_TAB_ORDER = ['roster', 'data', 'about'];
@@ -3670,7 +4181,7 @@
   function renderSettingsPage(main) {
     main.innerHTML =
       '<div class="btn-bar" style="margin-bottom:10px"><button type="button" class="btn btn-sm btn-light" id="btnBackFromSettings">‹ 返回我的</button>' +
-      '<span class="small" style="margin-left:4px">当前版本 v4.5</span></div>' +
+      '<span class="small" style="margin-left:4px">当前版本 v4.7</span></div>' +
       '<div class="seg-tabs">' +
         '<button type="button" id="setTabRoster" data-subtab="roster" class="' + (ui.settingsTab === 'roster' ? 'on' : '') + '">名单管理</button>' +
         '<button type="button" id="setTabData" data-subtab="data" class="' + (ui.settingsTab === 'data' ? 'on' : '') + '">导入与备份</button>' +
@@ -3756,68 +4267,60 @@
     const lineCnt = refs.filter(r => !r.custom && r.method && r.min != null).length;
     wrap.innerHTML =
       '<div class="card">' +
-        '<div class="card-title">体训助手 v4.5</div>' +
-        '<div class="d-callout d-info"><div class="d-ico">★</div><div class="d-body"><b>v4.5 更新：</b>① 应用图标升级为飘逸书法飘带运动 S（黑白风格）；② 教练界面去除「算分」算法模块（底部改为成绩/点名/我的 3 个入口，我的页也不再放入口），算分与学生专属提分计划只在学生版开放；③ 点名界面选中的班级自动固定并永久记忆，重启软件、切换页面后依然停留在该班级，班级重命名也会自动跟随。<br><b>v4.3 更新：</b>所有弹窗、日期日历、下拉选择弹层都可用系统返回键逐层关闭并留在当前页面，不再直接退回桌面；连续弹窗、嵌套弹层和设置页返回也同步处理。<br><b>v4.2 更新：</b>全部搜索支持拼音 / 首字母；所有日期界面统一为只读日期 + 应用内月历选择（不再使用系统日期弹窗）；全国院校库扩展到全国 31 个省级行政区、' + esc(natTotal) + ' 所普通高校名录（补充学校、城市、层次与 985/211/双一流标签；没有投档线数据的院校明确标注且不编造分数，支持自助补充）。<br><b>v4.1 更新：</b>顶部只显示当前「教练版 / 学生版」，不再可点切换（切换请到「我的」页）；重做三项成绩输入格；修复算分算法小格选中后文字不可见；测试日期关闭系统原生日期选择，仅使用应用内日历；班级/组别及所有下拉选择改为应用内底部弹窗。<br><b>v4.0 更新：</b>全新黑白视觉，顶部融入背景；应用图标改为 X 风格白色 S；移除点名红色提醒角标；底部导航、设置标签、按钮与弹窗加入粘滞拉伸、下划线滑动、果冻回弹与涟漪等动效。<br><b>v3.1 修复：</b>设置页按系统返回键会返回「我的」页面，不再直接退出应用；设置页内有弹窗时先关闭弹窗。<br><b>v3.0 更新：</b><b>① 布局精简</b>——名单管理与导入导出统一归入「我的 → 设置」（右上角齿轮可直达）；<b>② 教练/学生双界面</b>——「我的」页面切换，学生端含个人资料、本人三项与文化成绩、目标改善建议和算分器；<b>③ DawnUI 视觉标识</b>——关键提醒采用左侧粗色条提示框、描边胶囊徽标、呼吸状态点、进度连线与大数字指标卡，漏看关键信息更少；<b>④ 院校库全量化</b>；<b>⑤ 黑白运动图标</b>——冲刺奔跑人形融入田径弯道。</div></div>' +
+        '<div class="card-title">体训助手 v4.7</div>' +
+        '<div class="d-callout d-info"><div class="d-ico">★</div><div class="d-body"><b>v4.7 更新：</b>① 应用图标升级为素描风《紫罗兰永恒花园》薇尔莉特侧脸；② 按河南省2028体育统考政策改为「3+1」满分300分（素质100米/立定跳远/原地推铅球各60分＋专项120分，总分合成四舍五入取整），新增200米、400米、1500米、跳远、跳高、三级跳远（限男生）、专项铅球（男7.26kg/女4kg）、标枪8项田径专项录入与查表计分，支持批量设置专项并记忆每生默认专项；③ 学生界面精简为个人档案、记录分数、文化分数三项核心功能，移除算法计算与目标院校推荐；④ 成绩历史、日历改分、修改弹窗与Excel导出同步支持专项与新标准，旧标准历史成绩保留原分值并标注，可直接覆盖安装保留数据。<br><b>v4.6 更新：</b>① 数据导出支持按班级导出，可勾选学生名单/成绩/个人最好成绩/点名明细/出勤统计任意组合；② 支持开始~结束日期范围及本月/近30天快捷筛选，实时预览学生人数与记录条数，文件名自动带班级和日期；③ 成绩历史「导出当前结果」按筛选后的班级与日期生成文件名；④ JSON 备份新增包含学生版个人档案与本人成绩记录（换机恢复更完整），且仍兼容旧版备份。<br><b>v4.5 更新：</b>① 应用图标升级为飘逸书法飘带运动 S（黑白风格）；② 教练界面去除「算分」算法模块（底部改为成绩/点名/我的 3 个入口，我的页也不再放入口），算分与学生专属提分计划只在学生版开放；③ 点名界面选中的班级自动固定并永久记忆，重启软件、切换页面后依然停留在该班级，班级重命名也会自动跟随。<br><b>v4.3 更新：</b>所有弹窗、日期日历、下拉选择弹层都可用系统返回键逐层关闭并留在当前页面，不再直接退回桌面；连续弹窗、嵌套弹层和设置页返回也同步处理。<br><b>v4.2 更新：</b>全部搜索支持拼音 / 首字母；所有日期界面统一为只读日期 + 应用内月历选择（不再使用系统日期弹窗）；全国院校库扩展到全国 31 个省级行政区、' + esc(natTotal) + ' 所普通高校名录（补充学校、城市、层次与 985/211/双一流标签；没有投档线数据的院校明确标注且不编造分数，支持自助补充）。<br><b>v4.1 更新：</b>顶部只显示当前「教练版 / 学生版」，不再可点切换（切换请到「我的」页）；重做三项成绩输入格；修复算分算法小格选中后文字不可见；测试日期关闭系统原生日期选择，仅使用应用内日历；班级/组别及所有下拉选择改为应用内底部弹窗。<br><b>v4.0 更新：</b>全新黑白视觉，顶部融入背景；应用图标改为 X 风格白色 S；移除点名红色提醒角标；底部导航、设置标签、按钮与弹窗加入粘滞拉伸、下划线滑动、果冻回弹与涟漪等动效。<br><b>v3.1 修复：</b>设置页按系统返回键会返回「我的」页面，不再直接退出应用；设置页内有弹窗时先关闭弹窗。<br><b>v3.0 更新：</b><b>① 布局精简</b>——名单管理与导入导出统一归入「我的 → 设置」（右上角齿轮可直达）；<b>② 教练/学生双界面</b>——「我的」页面切换，学生端含个人资料、本人三项与文化成绩、目标改善建议和算分器；<b>③ DawnUI 视觉标识</b>——关键提醒采用左侧粗色条提示框、描边胶囊徽标、呼吸状态点、进度连线与大数字指标卡，漏看关键信息更少；<b>④ 院校库全量化</b>；<b>⑤ 黑白运动图标</b>——冲刺奔跑人形融入田径弯道。</div></div>' +
       '</div>' +
       '<div class="card">' +
-        '<div class="card-title">院校库收录口径（务必知悉）</div>' +
-        '<div class="kpi-strip">' +
-          '<div class="kpi-box k-blue"><div class="k-val">' + natTotal + '</div><div class="k-lbl">全国普通高校(所)</div></div>' +
-          '<div class="kpi-box k-green"><div class="k-val">' + provCnt + '</div><div class="k-lbl">覆盖省级行政区(个)</div></div>' +
-          '<div class="kpi-box k-amber"><div class="k-val">' + lineCnt + '</div><div class="k-lbl">2025投档线记录(条)</div></div>' +
-        '</div>' +
-        '<p class="small" style="margin:6px 0;line-height:1.65">• 数据来源：河南省教育考试院编印的《2024—2025 年河南省普通高校招生体育类专业录取情况统计表》官方原表，<b>2025 年体育类普通批首次投档最低分</b>（不是征集志愿降分线，也不是体育单招线）。</p>' +
-        '<p class="small" style="margin:6px 0;line-height:1.65">• <b>河南省内本科</b>：收录在官方体育本科批首次投档表中全部 32 所招生高校（原 34 个招生代码，河师大中外合作、洛师中外合作已并入主校专业条目）。<b>不同专业算法不同</b>，例如：河南大学体教 5:5、足球运动专过文排；河南科技学院体教 5:5、社体 3:7；安阳师范/许昌学院 3:7；河南体育学院体教/社体文过专排（按方向代码列出最低线）；郑轻社体/新乡学院体教专过文排；郑西亚斯/郑工商等按原表比例逐项核对。</p>' +
-        '<p class="small" style="margin:6px 0;line-height:1.65">• <b>河南省内专科</b>：收录官方体育高职专科批首次投档有分数的全部 45 所学校（原表 6276 许昌职院、6390 郑州黄河护理职院仅有 2024 记录、无 2025 首次投档分，故未编造分数列入），专科批官方统一使用 5:5 算法。兼招专科的本科院校（信阳农林、郑州科技、升达、郑州工程技术学院）在专科批次下单独列出。</p>' +
-        '<p class="small" style="margin:6px 0;line-height:1.65">• <b>全国院校名录</b>：除上述 2025 河南体育类投档线外，同时收录教育部《全国高等学校名单》（截至 2026 年 6 月 17 日，经开源数据项目 cn-universities 整理，MIT License）中的全国 31 个省级行政区普通高校（本科 / 专科）校名、所在省份城市、办学层次与 985 / 211 / 双一流等标签。名录院校<b>不附带、不编造投档分</b>；可按卡片提示自行补充该校分数线后再设为目标。名录不含港澳台高校和军事院校。</p>' +
-        '<p class="hint">提示：没出现在 2025 体育批首次投档表中的学校不代表永远不招体育生（也可能走征集或单招）；名录中暂无投档线的学校，可点卡片「补充该校分数线」或上方「添加全国任意大学分数线」自行录入后再设为目标。每年各校算法可能调整，填报以当年省考试院与高校章程为准。</p>' +
-      '</div>' +
-      '<div class="card">' +
-        '<div class="card-title">河南体育 5 种投档算法速查</div>' +
-        '<table class="score-table compact"><thead><tr><th>办法</th><th>综合分公式（满分750）</th></tr></thead><tbody>' +
-        '<tr><td>专过文排（①）</td><td style="text-align:left">文化×1（专业过线后只看文化）</td></tr>' +
-        '<tr><td>文化3:专业7（②）</td><td style="text-align:left">文化×0.3 + 专业×3.5</td></tr>' +
-        '<tr><td>文化5:专业5（③）</td><td style="text-align:left">文化×0.5 + 专业×2.5（专科统一）</td></tr>' +
-        '<tr><td>文化7:专业3（④）</td><td style="text-align:left">文化×0.7 + 专业×1.5</td></tr>' +
-        '<tr><td>文过专排（⑤）</td><td style="text-align:left">专业×5（文化过线后只看专业）</td></tr>' +
-        '</tbody></table>' +
-        '<p class="hint mt8">近三年省控线参考：2026 本科历史文化368/物理356/专业108，专科文化179/179/专业92；2025 本科历史370/物理368/专业106，专科185/185/专业94。体育统考专业满分 150 分（三项各 50 分），本 App 内置原 Excel 的 99 档评分标准。</p>' +
+        '<div class="card-title">2028 河南体育统考评分速览（新政策）</div>' +
+        '<p class="small" style="margin:6px 0;line-height:1.7">• 专业总分满分 <b>300 分</b> = 身体素质 3 项（100米、立定跳远、原地推铅球，各 60 分，共 180 分）＋ 专项 1 项（满分 120 分）。</p>' +
+        '<p class="small" style="margin:6px 0;line-height:1.7">• 素质原地推铅球球重：男 5kg / 女 4kg；专项铅球球重：男 7.26kg / 女 4kg；标枪：男 800g / 女 600g。</p>' +
+        '<p class="small" style="margin:6px 0;line-height:1.7">• 本 App 内置 8 个田径专项：200米、400米、1500米、跳远（助跑跳远）、跳高、三级跳远（仅男生）、铅球、标枪；不含球类与武术。</p>' +
+        '<p class="small" style="margin:6px 0;line-height:1.7">• 按官方素质 0.5 分档表与专项 1 分档表查分，四项相加后小数点后 1 位四舍五入取整（如 299.5 → 300）。</p>' +
+        '<p class="hint mt8">升级前的历史成绩仍保留原 150 分制分值并标注「旧标准150」，不会被自动改写；录入与修改时可切换标准。评分细则以河南省教育考试院正式文件为准。</p>' +
       '</div>' +
       '<div class="card">' +
         '<div class="card-title">数据与隐私</div>' +
-        '<p class="small" style="margin:0;line-height:1.6">完全离线使用，不需要联网和注册账号。所有数据只存在这台手机本机：教练名单库、学生个人档案与本人三项/文化记录分开存储。换手机或卸载前请先导出 Excel / 备份文件。拼音检索组件 pinyin-match（MIT License），全国院校名录整理自 cn-universities（MIT License）。</p>' +
+        '<p class="small" style="margin:0;line-height:1.6">完全离线使用，不需要联网和注册账号。所有数据只存在这台手机本机：教练名单库、学生个人档案与本人分数/文化记录分开存储。换手机或卸载前请先导出 Excel / 备份文件。拼音检索组件 pinyin-match（MIT License）。</p>' +
       '</div>';
   }
 
   function openProfileModal() {
     const p = loadProfile();
+    const spKey = (p.specialEvent && specialDef(p.specialEvent)) ? p.specialEvent : 't200';
     const body =
       '<label class="field-label">姓名</label><input type="text" id="pfName" value="' + esc(p.name) + '" placeholder="输入你的姓名">' +
       '<div class="row mt8">' +
-        '<div class="grow"><label class="field-label">性别（决定评分表档位）</label><select id="pfGender"><option value="男"' + (p.gender === '男' ? ' selected' : '') + '>男</option><option value="女"' + (p.gender === '女' ? ' selected' : '') + '>女</option></select></div>' +
+        '<div class="grow"><label class="field-label">性别（决定评分表男女档）</label><select id="pfGender"><option value="男"' + (p.gender === '男' ? ' selected' : '') + '>男</option><option value="女"' + (p.gender === '女' ? ' selected' : '') + '>女</option></select></div>' +
         '<div class="grow"><label class="field-label">首选科目</label><select id="pfTrack"><option value="物理类"' + (p.track === '物理类' ? ' selected' : '') + '>物理类</option><option value="历史类"' + (p.track === '历史类' ? ' selected' : '') + '>历史类</option></select></div>' +
       '</div>' +
       '<div class="row mt8">' +
         '<div class="grow"><label class="field-label">所在学校</label><input type="text" id="pfSchool" value="' + esc(p.school) + '" placeholder="如：安阳某中学"></div>' +
         '<div class="grow"><label class="field-label">班级</label><input type="text" id="pfClass" value="' + esc(p.className) + '" placeholder="如：高三(3)班"></div>' +
       '</div>' +
-      '<p class="hint mt8">保存后，你的性别和首选科目会自动同步到体育算分器与目标提分计划。</p>' +
+      '<label class="field-label mt12">主练专项（2028政策 8选1，限男生项女生不可选）</label><select id="pfSpecial">' + specialSelectOptionsHTML(spKey, p.gender) + '</select>' +
+      '<p class="hint mt8">保存后，「记录分数」会按你的性别查2028评分表，并默认选中你的主练专项。</p>' +
       '<div class="modal-actions"><button type="button" class="btn btn-light" id="pfCancel">取消</button><button type="button" class="btn btn-primary" id="pfSave">保存资料</button></div>';
-    const box = openModal('编辑我的个人信息', body);
+    const box = openModal('编辑个人资料', body);
+    $('#pfGender', box).onchange = () => {
+      const g = $('#pfGender', box).value;
+      const sel = $('#pfSpecial', box);
+      sel.innerHTML = specialSelectOptionsHTML(sel.value, g);
+      sel.dispatchEvent(new Event('change'));
+    };
     $('#pfCancel', box).onclick = closeModal;
     $('#pfSave', box).onclick = () => {
+      const gender = $('#pfGender', box).value === '女' ? '女' : '男';
+      const specialEvent = $('#pfSpecial', box).value || 't200';
+      if (gender === '女' && specialEvent === 'triple') { toast('三级跳远仅限男生，请改选其他专项'); return; }
       const np = {
         name: ($('#pfName', box).value || '').trim(),
-        gender: $('#pfGender', box).value === '女' ? '女' : '男',
+        gender,
         track: $('#pfTrack', box).value === '历史类' ? '历史类' : '物理类',
         school: ($('#pfSchool', box).value || '').trim(),
-        className: ($('#pfClass', box).value || '').trim()
+        className: ($('#pfClass', box).value || '').trim(),
+        specialEvent
       };
       lsSetJSON(PROFILE_KEY, np);
-      const c = ui.calc;
-      c.gender = np.gender; c.targetGender = np.gender;
-      c.lineGroup = np.track; c.targetTrack = np.track;
-      saveCalcState();
       closeModal();
       render();
       toast('个人资料已保存');
@@ -3890,227 +4393,152 @@
       '<div class="small" style="color:#737373;margin-top:6px">蓝点表示当天有三项成绩记录，点日期可直接查看并修改。</div>';
   }
 
-  function renderStudentHome(main) {
+  function studentSpecialPBMap(recs) {
+    const map = {};
+    recs.forEach(r => {
+      if (r.specialVal != null && r.specialKey) {
+        const def = specialDef(r.specialKey);
+        const cur = map[r.specialKey];
+        if (cur == null || (def && def.isTime ? r.specialVal < cur : r.specialVal > cur)) map[r.specialKey] = r.specialVal;
+      }
+    });
+    return map;
+  }
+
+  function renderStudentProfilePage(main) {
     const p = loadProfile();
-    const c = ui.calc;
-    // 未填目标输入框时，用最新个人成绩静默预填（不覆盖学生已手动改过的内容）
     const spAll = loadSelfSports();
     const cuAll = loadSelfCult();
-    if (spAll.length || cuAll.length) {
-      let touched = false;
-      const sp0 = spAll[0], cu0 = cuAll[0];
-      if (sp0) {
-        if (!c.targetS100 && sp0.s100 != null) { c.targetS100 = String(sp0.s100); touched = true; }
-        if (!c.targetJump && sp0.jump != null) { c.targetJump = String(sp0.jump); touched = true; }
-        if (!c.targetShot && sp0.shot != null) { c.targetShot = String(sp0.shot); touched = true; }
-      }
-      if (cu0 && !c.targetCult) { c.targetCult = String(cu0.score); touched = true; }
-      if (touched) saveCalcState();
-    }
+    const pb = selfSpPB(spAll);
+    const spPBMap = studentSpecialPBMap(spAll);
+    const cuSorted = cuAll.slice().sort((a, b) => b.date.localeCompare(a.date));
+    let cuMax = null;
+    cuSorted.forEach(r => { if (cuMax === null || r.score > cuMax) cuMax = r.score; });
+    const spKey = (p.specialEvent && specialDef(p.specialEvent)) ? p.specialEvent : 't200';
+    const spDef = specialDef(spKey);
 
-    // 目标学校下拉（按学校去重，分河南本科/河南专科/外省体育与师范）
-    const trackNow = c.targetTrack || p.track || '物理类';
-    const refsAll = allSchoolRefs();
-    const seen = new Set();
-    const schOptList = [];
-    [['hnBk', '河南省内本科院校'], ['hnZk', '河南省内专科院校'], ['ext', '外省体育 / 师范院校']].forEach(([gkey, glabel]) => {
-      const items = [];
-      refsAll.forEach(r => {
-        const b = r.batch || '本科';
-        const k = r.school + '||' + b;
-        if (seen.has(k)) return;
-        let cat = r.prov !== '河南' ? 'ext' : (b === '专科' ? 'hnZk' : 'hnBk');
-        if (cat !== gkey) return;
-        const rSame = refsAll.find(x => x.school === r.school && (x.batch || '本科') === b && x.track === trackNow);
-        const chosen = rSame || r;
-        seen.add(k);
-        items.push('<option value="' + esc(chosen.school + '||' + (chosen.batch || '本科')) + '">' + esc(chosen.school) + '（' + esc(ALGO_META[chosen.method].short) + '）</option>');
-      });
-      if (items.length) schOptList.push('<optgroup label="' + glabel + '">' + items.join('') + '</optgroup>');
-    });
-
-    const curRef = resolveTargetRef();
-    const curTargetLabel = curRef ? curRef.school : (c.targetManualName || '自定义目标');
-
-    let html = '';
-
-    // 1. 个人信息卡
-    html += '<div class="card">' +
-      '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">' +
-        '<div class="card-title" style="margin:0">个人信息</div>' +
-        '<button type="button" class="btn btn-sm btn-primary" id="stuEditProfileBtn">编辑资料</button>' +
-      '</div>' +
-      '<div class="profile-head">' +
-        '<div class="avatar-box">' + esc(p.name ? p.name.slice(0, 1) : '我') + '</div>' +
-        '<div class="grow"><div class="bold" style="font-size:19px">' + esc(p.name || '点右上角填写姓名') + '</div>' +
-          '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">' +
-            '<span class="d-badge b-blue halo">' + esc(p.gender) + '</span>' +
-            '<span class="d-badge b-soft">' + esc(p.track) + '</span>' +
-            (p.school ? '<span class="d-badge b-soft">' + esc(p.school) + '</span>' : '') +
-            (p.className ? '<span class="d-badge b-soft">' + esc(p.className) + '</span>' : '') +
+    main.innerHTML =
+      '<div class="card">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">' +
+          '<div class="card-title" style="margin:0">个人信息</div>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="stuEditProfileBtn">编辑资料</button>' +
+        '</div>' +
+        '<div class="profile-head">' +
+          '<div class="avatar-box">' + esc(p.name ? p.name.slice(0, 1) : '我') + '</div>' +
+          '<div class="grow"><div class="bold" style="font-size:19px">' + esc(p.name || '点「编辑资料」填写姓名') + '</div>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">' +
+              '<span class="d-badge b-blue halo">' + esc(p.gender) + '</span>' +
+              '<span class="d-badge b-soft">' + esc(p.track) + '</span>' +
+              (p.school ? '<span class="d-badge b-soft">' + esc(p.school) + '</span>' : '') +
+              (p.className ? '<span class="d-badge b-soft">' + esc(p.className) + '</span>' : '') +
+              '<span class="d-badge b-purple">专项：' + esc(spDef.name) + '</span>' +
+            '</div>' +
           '</div>' +
         '</div>' +
+        (p.name ? '' : '<div class="d-callout d-warn" style="margin:12px 0 0"><div class="d-ico">!</div><div class="d-body">还没有完善个人资料。填好姓名和性别后，记录分数会按你的性别查2028评分表（男/女标准不同）。</div></div>') +
       '</div>' +
-      (p.name ? '' : '<div class="d-callout d-warn" style="margin:12px 0 0"><div class="d-ico">!</div><div class="d-body">还没有完善个人资料。填好姓名、性别和首选科目后，算分器会自动按你的性别查评分表、按你的科类核对省控线。</div></div>') +
-    '</div>';
 
-    // 2. 目标院校与改善建议卡
-    html += '<div class="card" id="stuTargetAdviceCard">' +
-      '<div class="card-title">我的目标院校与改善建议</div>' +
-      '<label class="field-label">目标院校（按当前科类匹配，外省仅体育/师范）</label>' +
-      '<select id="stuHomeTargetSel"><option value="__open_lib__"' + (curRef ? '' : ' selected') + '>自定义分数目标或去院校库挑选（当前：' + esc(curTargetLabel) + '）</option>' +
-        schOptList.join('') + '</select>' +
-      '<div style="margin:6px 0 8px">' +
-        (curRef
-          ? '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="bold" style="font-size:15px">' + esc(curRef.school) + '</span><span class="d-badge ' + ((curRef.batch || '本科') === '专科' ? 'b-purple' : 'b-blue') + ' halo">' + (curRef.batch || '本科') + '批</span>' + methodBadge(curRef.method) + '</div>' +
-            '<div class="small" style="margin-top:4px;color:#737373">' + esc(curRef.major) + ' · ' + esc(curRef.track) + '</div>'
-          : '<div class="small">当前使用手动目标分：' + esc(c.targetManualScore || '—') + '</div>') +
+      '<div class="card">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '<div class="card-title" style="margin:0">体育成绩概览</div>' +
+          '<button type="button" class="btn btn-sm btn-outline" id="stuProfileGoSports">记录分数 ›</button>' +
+        '</div>' +
+        '<div class="kpi-strip k4">' +
+          '<div class="kpi-box k-blue"><div class="k-val" style="font-size:18px">' + (pb.b100 === null ? '—' : Number(pb.b100).toFixed(2)) + '</div><div class="k-lbl">100米最快(秒)</div></div>' +
+          '<div class="kpi-box k-green"><div class="k-val" style="font-size:18px">' + (pb.bJ === null ? '—' : Number(pb.bJ).toFixed(2)) + '</div><div class="k-lbl">立定跳远(米)</div></div>' +
+          '<div class="kpi-box k-purple"><div class="k-val" style="font-size:18px">' + (pb.bS === null ? '—' : Number(pb.bS).toFixed(2)) + '</div><div class="k-lbl">素质铅球(米)</div></div>' +
+          '<div class="kpi-box k-amber"><div class="k-val" style="font-size:18px">' + (pb.bT === null ? '—' : pb.bT) + '</div><div class="k-lbl">最高总分(/300)</div></div>' +
+        '</div>' +
+        (Object.keys(spPBMap).length
+          ? '<div class="sub-h mt8">专项最好成绩</div><div class="row" style="flex-wrap:wrap;gap:6px">' +
+            Object.keys(spPBMap).map(k => {
+              const d = specialDef(k);
+              return '<span class="d-badge b-soft">' + esc(d.name) + ' ' + spPBMap[k] + d.unit + '</span>';
+            }).join('') + '</div>'
+          : '<p class="hint" style="margin:8px 0 0">还没有体育成绩记录，点右上角「记录分数 ›」录入你的第一次 2028 成绩。</p>') +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '<div class="card-title" style="margin:0">文化成绩概览</div>' +
+          '<button type="button" class="btn btn-sm btn-outline" id="stuProfileGoCult">文化分数 ›</button>' +
+        '</div>' +
+        '<div class="kpi-strip">' +
+          '<div class="kpi-box k-blue"><div class="k-val">' + (cuSorted[0] ? cuSorted[0].score : '—') + '</div><div class="k-lbl">最近文化分</div></div>' +
+          '<div class="kpi-box k-green"><div class="k-val">' + (cuMax === null ? '—' : cuMax) + '</div><div class="k-lbl">最高文化分</div></div>' +
+          '<div class="kpi-box k-purple"><div class="k-val" style="font-size:16px">' + (cuSorted.length ? cuSorted.length : '—') + '</div><div class="k-lbl">已记次数</div></div>' +
+        '</div>' +
       '</div>';
 
-    const A = computeTargetAnalysis();
-    if (A.ready) {
-      const gapTxt = A.targetScore - A.curComp > 0 ? '差 ' + Scoring.fmtScore(Math.round((A.targetScore - A.curComp) * 10) / 10) : '已达标';
-      html +=
-        '<div class="kpi-strip">' +
-          '<div class="kpi-box k-blue"><div class="k-val">' + A.curComp.toFixed(1) + '</div><div class="k-lbl">当前综合分</div></div>' +
-          '<div class="kpi-box k-purple"><div class="k-val">' + A.targetScore.toFixed(1) + '</div><div class="k-lbl">目标分(含+' + A.buffer + '余量)</div></div>' +
-          '<div class="kpi-box ' + (A.reached ? 'k-green' : 'k-amber') + '"><div class="k-val">' + gapTxt + '</div><div class="k-lbl">综合分差距</div></div>' +
-        '</div>';
-      if (A.cGateShort > 0 || A.pGateShort > 0) {
-        html += '<div class="d-callout d-danger"><div class="d-ico">!</div><div class="d-body">' +
-          (A.cGateShort > 0 ? '文化未过' + A.batch + '线（需≥' + A.cutC + '），至少要补 <b>' + A.cGateShort + ' 分</b>文化。' : '') +
-          (A.pGateShort > 0 ? ' 专业未过' + A.batch + '线（需≥' + A.cutP + '），至少要补 <b>' + A.pGateShort + ' 分</b>专业。' : '') +
-          '</div></div>';
-      }
-      if (A.reached) {
-        html += '<div class="d-callout d-success"><div class="d-ico">✓</div><div class="d-body">你现在的成绩（综合 ' + A.curComp.toFixed(1) + '）已经达到目标要求！重点是稳住文化和专业，别掉出省控线。</div></div>';
-      } else {
-        html += '<div class="alloc-2col mt8">' +
-          '<div class="alloc-box cult"><div class="small bold">文化课目标</div><div class="alloc-big">' + Math.round(A.cult) + ' → <span class="text-primary">' + A.C_target + '</span></div>' +
-            '<div style="margin-top:5px"><span class="d-badge b-blue">需提升 +' + A.dC + ' 分</span></div></div>' +
-          '<div class="alloc-box pro"><div class="small bold">专业统考总分目标</div><div class="alloc-big">' + A.curProInt + ' → <span class="text-primary">' + A.P_target + '</span></div>' +
-            '<div style="margin-top:5px"><span class="d-badge b-purple">需提升 +' + A.dP + ' 分</span></div></div>' +
-        '</div>' +
-        '<div class="sub-h mt12">三项分别要提多少（按官方评分表精算）</div>' +
-        A.alloc.items.map(it => {
-          return '<div class="goal-item-card" style="margin-bottom:8px">' +
-            '<div class="row" style="justify-content:space-between;align-items:center">' +
-              '<span class="bold">' + (it.kind === 's100' ? '100米' : it.kind === 'jump' ? '立定跳远' : '铅球') + '</span>' +
-              '<span class="role-pill ' + it.roleCls + '">' + it.role + '</span></div>' +
-            '<div class="goal-raw-line" style="margin-top:4px">' + fmtItemRaw(it.kind, it.raw) + ' → <span class="text-primary">' + fmtItemRaw(it.kind, it.displayRaw) + '</span></div>' +
-            '<div class="small" style="margin-top:2px"><b class="' + (it.gain > 0 ? 'text-primary' : 'text-green') + '">' + fmtImproveRaw(it.kind, it.raw, it.displayRaw) + '</b> · 单项 ' + Scoring.fmtScore(it.curS) + ' → ' + Scoring.fmtScore(it.realScore) + ' 分</div>' +
-          '</div>';
-        }).join('') +
-        '<div class="d-callout d-success"><div class="d-ico">✓</div><div class="d-body">方案验证：调整后文化 <b>' + A.C_target + '</b> + 专业 <b>' + A.alloc.finalProInt + '</b> → 综合分 <b>' + A.predComp.toFixed(1) + '</b>（目标 ' + A.targetScore.toFixed(1) + '，' + (A.predComp >= A.targetScore - 1e-6 ? '✔ 可达到' : '接近目标') + '）。</div></div>';
-      }
-    } else {
-      html += '<div class="d-callout d-info"><div class="d-ico">i</div><div class="d-body">在下方填好你的<b>100米、跳远、铅球</b>三项成绩并保存，再录入一次<b>文化成绩</b>并保存，这里会自动算出：目标综合分差多少、文化要提多少、专业要提多少、三项各提多少秒/厘米！</div></div>';
-    }
-    html += '<div class="btn-bar" style="margin-bottom:0">' +
-      '<button type="button" class="btn btn-primary grow" id="stuSyncPlanBtn">用我最新成绩更新建议</button>' +
-      '<button type="button" class="btn btn-light" id="stuGoFullPlan">完整训练计划</button>' +
-    '</div></div>';
+    $('#stuEditProfileBtn', main).onclick = openProfileModal;
+    $('#stuProfileGoSports', main).onclick = () => setTab('stuSports');
+    $('#stuProfileGoCult', main).onclick = () => setTab('stuCult');
+  }
 
-    // 3. 我的体育三项成绩卡（日历 + 录入 + PB + 历史）
+  function renderStudentSportsPage(main) {
+    const p = loadProfile();
+    const spAll = loadSelfSports();
     const dateSet = new Set(spAll.map(r => r.date));
     const curFormDate = ui.selfSpFormDate || todayStr();
     const recOnDay = spAll.find(r => r.date === curFormDate);
     const pb = selfSpPB(spAll);
-    html += '<div class="card">' +
-      '<div class="card-title">我的体育三项成绩</div>' +
-      '<div class="kpi-strip k4">' +
-        '<div class="kpi-box k-blue"><div class="k-val" style="font-size:18px">' + (pb.b100 === null ? '—' : pb.b100.toFixed(2)) + '</div><div class="k-lbl">100米最快</div></div>' +
-        '<div class="kpi-box k-green"><div class="k-val" style="font-size:18px">' + (pb.bJ === null ? '—' : pb.bJ.toFixed(2)) + '</div><div class="k-lbl">跳远最远</div></div>' +
-        '<div class="kpi-box k-purple"><div class="k-val" style="font-size:18px">' + (pb.bS === null ? '—' : pb.bS.toFixed(2)) + '</div><div class="k-lbl">铅球最远</div></div>' +
-        '<div class="kpi-box k-amber"><div class="k-val" style="font-size:18px">' + (pb.bT === null ? '—' : Scoring.fmtScore(pb.bT)) + '</div><div class="k-lbl">总分最高</div></div>' +
+    const initSpKey = (recOnDay && recOnDay.specialKey) || (p.specialEvent && specialDef(p.specialEvent) ? p.specialEvent : 't200');
+    const initSpDef = specialDef(initSpKey);
+
+    main.innerHTML =
+      '<div class="d-callout d-info" style="margin:0 0 8px"><div class="d-ico">i</div><div class="d-body" style="font-size:12px">' +
+        '<b>2028新政策「3+1」满分300</b>：100米、立定跳远、素质铅球各60分＋专项120分，合成四舍五入取整。<b>注意：</b>素质铅球男5kg/女4kg；专项铅球男7.26kg/女4kg；专项跳远是助跑跳远，与素质立定跳远不同；三级跳远仅限男生。' +
+        '<div style="margin-top:5px"><button type="button" class="btn btn-sm btn-light" id="stuSelfRulesBtn">查看详细评分说明</button></div>' +
+      '</div></div>' +
+      '<div class="card">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '<div class="card-title" style="margin:0">个人最好成绩（PB）</div><span class="small">按当前性别查表</span>' +
+        '</div>' +
+        '<div class="kpi-strip k4">' +
+          '<div class="kpi-box k-blue"><div class="k-val" style="font-size:18px">' + (pb.b100 === null ? '—' : Number(pb.b100).toFixed(2)) + '</div><div class="k-lbl">100米最快</div></div>' +
+          '<div class="kpi-box k-green"><div class="k-val" style="font-size:18px">' + (pb.bJ === null ? '—' : Number(pb.bJ).toFixed(2)) + '</div><div class="k-lbl">立定跳远最远</div></div>' +
+          '<div class="kpi-box k-purple"><div class="k-val" style="font-size:18px">' + (pb.bS === null ? '—' : Number(pb.bS).toFixed(2)) + '</div><div class="k-lbl">素质铅球最远</div></div>' +
+          '<div class="kpi-box k-amber"><div class="k-val" style="font-size:18px">' + (pb.bT === null ? '—' : pb.bT) + '</div><div class="k-lbl">总分最高(/300)</div></div>' +
+        '</div>' +
+        buildSelfMonthCalHTML(ui.selfCalMonth, dateSet, curFormDate) +
       '</div>' +
-      buildSelfMonthCalHTML(ui.selfCalMonth, dateSet, curFormDate) +
-      '<div class="divider"></div>' +
-      '<label class="field-label">测试日期</label><input type="date" id="selfSpDate" value="' + esc(curFormDate) + '">' +
-      '<div class="col-3 mt8">' +
-        '<div><label class="field-label">100米(秒)</label><input type="text" inputmode="decimal" id="selfSpS100" value="' + (recOnDay && recOnDay.s100 != null ? esc(recOnDay.s100) : '') + '" placeholder="12.1"></div>' +
-        '<div><label class="field-label">跳远(米)</label><input type="text" inputmode="decimal" id="selfSpJump" value="' + (recOnDay && recOnDay.jump != null ? esc(recOnDay.jump) : '') + '" placeholder="2.65"></div>' +
-        '<div><label class="field-label">铅球(米)</label><input type="text" inputmode="decimal" id="selfSpShot" value="' + (recOnDay && recOnDay.shot != null ? esc(recOnDay.shot) : '') + '" placeholder="10.2"></div>' +
+
+      '<div class="card">' +
+        '<div class="card-title">记录体育分数（含专项）</div>' +
+        '<label class="field-label">测试日期</label><input type="date" id="selfSpDate" value="' + esc(curFormDate) + '">' +
+        '<div class="col-3 mt8">' +
+          '<div><label class="field-label">100米(秒)</label><input type="text" inputmode="decimal" id="selfSpS100" value="' + (recOnDay && recOnDay.s100 != null ? esc(recOnDay.s100) : '') + '" placeholder="12.1"></div>' +
+          '<div><label class="field-label">立定跳远(米)</label><input type="text" inputmode="decimal" id="selfSpJump" value="' + (recOnDay && recOnDay.jump != null ? esc(recOnDay.jump) : '') + '" placeholder="2.65"></div>' +
+          '<div><label class="field-label">素质铅球(米)</label><input type="text" inputmode="decimal" id="selfSpShot" value="' + (recOnDay && recOnDay.shot != null ? esc(recOnDay.shot) : '') + '" placeholder="10.2"></div>' +
+        '</div>' +
+        '<div class="mt8">' +
+          '<label class="field-label">专项项目（8选1）</label>' +
+          '<select id="selfSpSpecialKey">' + specialSelectOptionsHTML(initSpKey, p.gender) + '</select>' +
+          '<label class="field-label mt8" id="selfSpSpecValLabel">' + esc(initSpDef.name) + '专项成绩（' + initSpDef.unit + '）</label>' +
+          '<input type="text" inputmode="decimal" id="selfSpSpecialVal" value="' + (recOnDay && recOnDay.specialVal != null ? esc(recOnDay.specialVal) : '') + '" placeholder="' + esc(initSpDef.placeholder) + '">' +
+          '<div class="small" style="color:#737373;margin-top:4px" id="selfSpSpecTip">' + esc(initSpDef.tip) + '</div>' +
+        '</div>' +
+        '<div id="selfSpPreview" style="margin-top:8px"></div>' +
+        '<label class="field-label mt8">备注（选填）</label><input type="text" id="selfSpNote" value="' + esc(recOnDay ? (recOnDay.note || '') : '') + '" placeholder="如：校运会测试 / 考前模拟">' +
+        '<button type="button" class="btn btn-primary btn-block mt8" id="selfSpSaveBtn">' + (recOnDay ? '更新这一天成绩' : '保存这一天成绩') + '</button>' +
       '</div>' +
-      '<div id="selfSpPreview" style="margin-top:8px"></div>' +
-      '<label class="field-label mt8">备注（选填）</label><input type="text" id="selfSpNote" value="' + esc(recOnDay ? (recOnDay.note || '') : '') + '" placeholder="如：校运会测试 / 考前模拟">' +
-      '<button type="button" class="btn btn-primary btn-block mt8" id="selfSpSaveBtn">' + (recOnDay ? '更新这一天成绩' : '保存这一天成绩') + '</button>' +
-      (spAll.length ? '<div class="sub-h mt12">历史记录（最近 8 条）</div>' + spAll.slice(0, 8).map(r =>
-        '<div class="self-hist-row"><div class="grow"><b>' + esc(r.date) + '</b> · ' + (r.s100 != null ? r.s100 + '秒' : '—') + ' / ' + (r.jump != null ? r.jump + '米' : '—') + ' / ' + (r.shot != null ? r.shot + '米' : '—') + '<div class="small" style="color:#737373">专业得分：<b class="text-primary">' + (r.total == null ? '—' : r.total) + '</b>' + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>' +
-        '<button type="button" class="btn btn-sm btn-light" data-spdel="' + esc(r.id) + '" style="color:var(--red);padding:4px 8px">删</button></div>'
-      ).join('') : '') +
-    '</div>';
 
-    // 4. 我的文化成绩卡
-    const cuSorted = cuAll.slice().sort((a, b) => b.date.localeCompare(a.date));
-    const lastCu = cuSorted[0], prevCu = cuSorted[1];
-    let cuMax = null;
-    cuSorted.forEach(r => { if (cuMax === null || r.score > cuMax) cuMax = r.score; });
-    const cuDiff = lastCu && prevCu ? Math.round((lastCu.score - prevCu.score) * 10) / 10 : null;
-    html += '<div class="card">' +
-      '<div class="card-title">我的文化成绩</div>' +
-      '<div class="kpi-strip">' +
-        '<div class="kpi-box k-blue"><div class="k-val">' + (lastCu ? lastCu.score : '—') + '</div><div class="k-lbl">最近文化分</div></div>' +
-        '<div class="kpi-box k-green"><div class="k-val">' + (cuMax === null ? '—' : cuMax) + '</div><div class="k-lbl">最高文化分</div></div>' +
-        '<div class="kpi-box ' + (cuDiff !== null && cuDiff >= 0 ? 'k-green' : 'k-amber') + '"><div class="k-val" style="font-size:18px">' + (cuDiff === null ? '—' : (cuDiff >= 0 ? '+' : '') + cuDiff) + '</div><div class="k-lbl">较上次变化</div></div>' +
-      '</div>' +
-      '<label class="field-label">考试名称（如高三一模、二模）</label><input type="text" id="selfCuLabel" placeholder="如：高三第二次模拟">' +
-      '<div class="mt8"><label class="field-label">考试日期</label><input type="date" id="selfCuDate" value="' + todayStr() + '"></div>' +
-      '<div class="mt8"><label class="field-label">文化总分（满分750）</label><input type="text" inputmode="decimal" id="selfCuScore" placeholder="如 435"></div>' +
-      '<button type="button" class="btn btn-primary btn-block mt8" id="selfCuSaveBtn">保存文化成绩</button>' +
-      (cuSorted.length ? '<div class="sub-h mt12">文化成绩记录（最近 8 次）</div>' + cuSorted.slice(0, 8).map(r =>
-        '<div class="self-hist-row"><div class="grow"><b>' + esc(r.date) + '</b> · ' + esc(r.label || '文化考试') + '</div>' +
-          '<span class="d-badge b-blue">' + r.score + ' 分</span>' +
-          '<button type="button" class="btn btn-sm btn-light" data-cudel="' + esc(r.id) + '" style="color:var(--red);padding:4px 8px">删</button></div>'
-      ).join('') : '') +
-    '</div>' +
-    '<div class="card">' +
-      '<div class="card-title">体育分数计算器</div>' +
-      '<p class="small" style="margin:0 0 10px;color:#555555">学生界面同样保留完整的 5 种算法计算器、本专科省控线、全国院校库和目标计划，一键带入你最新录入的个人成绩。</p>' +
-      '<button type="button" class="btn btn-outline btn-block" id="stuGoCalcBtn">去体育分数计算器</button>' +
-    '</div>';
+      '<div class="card">' +
+        '<div class="card-title">我的体育历史记录</div>' +
+        (spAll.length ? spAll.slice(0, 30).map(r => {
+          const is28 = is2028Rec(r);
+          const specTxt = is28 ? (specialNameOf(r.specialKey) + ' ' + (r.specialVal != null ? r.specialVal + specialUnitOf(r.specialKey) : '未录')) : '';
+          return '<div class="self-hist-row"><div class="grow">' +
+            '<b>' + esc(r.date) + '</b> · ' + (r.s100 != null ? r.s100 + 's' : '—') + ' / ' + (r.jump != null ? r.jump + 'm' : '—') + ' / ' + (r.shot != null ? r.shot + 'm' : '—') +
+            (is28 ? '<div class="small" style="color:#525252;margin-top:2px">专项：' + esc(specTxt) + '（' + (r.specialScore != null ? r.specialScore + '分' : '—') + '）</div>' : '') +
+            '<div class="small" style="color:#737373">专业得分：<b class="text-primary">' + (r.total == null ? '—' : r.total) + (is28 ? '/300' : '/150(旧)') + '</b>' + (is28 ? '' : ' <span class="tag" style="font-size:10px">旧标准</span>') + (r.note ? ' · ' + esc(r.note) : '') + '</div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-sm btn-light" data-spdel="' + esc(r.id) + '" style="color:var(--red);padding:4px 8px">删</button></div>';
+        }).join('') : '<p class="hint" style="margin:0">还没有保存过体育成绩，在上方录入后点「保存这一天成绩」。</p>') +
+      '</div>';
 
-    main.innerHTML = html;
+    $('#stuSelfRulesBtn', main).onclick = openPolicy2028RulesModal;
 
-    // 事件绑定
-    $('#stuEditProfileBtn', main).onclick = openProfileModal;
-    const stSel = $('#stuHomeTargetSel', main);
-    if (curRef) stSel.value = curRef.school + '||' + (curRef.batch || '本科');
-    stSel.onchange = e => {
-      const v = e.target.value;
-      if (v === '__open_lib__') {
-        c.subTab = curRef ? 'target' : 'library';
-        saveCalcState(); setTab('calc');
-        return;
-      }
-      const parts = v.split('||');
-      const sch = parts[0], bt = parts[1] || '本科';
-      const rr = refsAll.find(x => x.school === sch && (x.batch || '本科') === bt && x.track === c.targetTrack) ||
-                 refsAll.find(x => x.school === sch && (x.batch || '本科') === bt);
-      if (rr) {
-        c.targetKey = rr.id; c.targetSchool = rr.school;
-        if (rr.track === '历史类' || rr.track === '物理类') c.targetTrack = rr.track;
-        saveCalcState(); render();
-        toast('目标已设为：' + rr.school);
-      }
-    };
-    $('#stuSyncPlanBtn', main).onclick = () => {
-      syncSelfToCalc(true);
-      render();
-      toast('已同步本人最新三项与文化成绩并更新建议');
-    };
-    $('#stuGoFullPlan', main).onclick = () => {
-      c.subTab = 'target';
-      saveCalcState();
-      setTab('calc');
-    };
-    $('#stuGoCalcBtn', main).onclick = () => {
-      c.subTab = 'quick';
-      saveCalcState();
-      setTab('calc');
-    };
-
-    // 月历切换与选日
     const calPrev = $('#selfCalPrev', main), calNext = $('#selfCalNext', main);
     const shiftMonth = delta => {
       const ps = (ui.selfCalMonth || todayStr().slice(0, 7)).split('-').map(Number);
@@ -4125,46 +4553,114 @@
       render();
     });
 
+    const readFormVals = () => ({
+      s100: $('#selfSpS100', main).value,
+      jump: $('#selfSpJump', main).value,
+      shot: $('#selfSpShot', main).value,
+      specialKey: $('#selfSpSpecialKey', main).value,
+      specialVal: $('#selfSpSpecialVal', main).value
+    });
+
     const updateSpPreview = () => {
       const box = $('#selfSpPreview', main);
       if (!box) return;
-      const v1 = $('#selfSpS100', main).value, v2 = $('#selfSpJump', main).value, v3 = $('#selfSpShot', main).value;
-      const sc = Scoring.calcAll(v1, v2, v3, p.gender);
-      const hasAny = v1.trim() || v2.trim() || v3.trim();
+      const v = readFormVals();
+      const f = computeScoreFields(v, p.gender, '2028');
+      const hasAny = v.s100.trim() || v.jump.trim() || v.shot.trim() || v.specialVal.trim();
       if (!hasAny) { box.innerHTML = ''; return; }
-      box.innerHTML = '<div class="d-callout d-info" style="margin:0;padding:8px 10px"><div class="d-body">按 ' + esc(p.gender) + ' 生标准：单项分 ' + (sc.s100 == null ? '—' : sc.s100) + ' + ' + (sc.jump == null ? '—' : sc.jump) + ' + ' + (sc.shot == null ? '—' : sc.shot) + ' = 专业总分 <b style="font-size:16px;color:var(--accent-strong)">' + (sc.total == null ? '—' : sc.total) + '</b> / 150</div></div>';
+      const sd = specialDef(v.specialKey);
+      if (f.spInvalid) {
+        box.innerHTML = '<div class="d-callout d-danger" style="margin:0;padding:8px 10px"><div class="d-body">三级跳远仅限男生报考，你是女生表档，请改选其他专项。</div></div>';
+        return;
+      }
+      box.innerHTML = '<div class="d-callout d-info" style="margin:0;padding:8px 10px"><div class="d-body" style="font-size:12px">' +
+        '按 <b>' + esc(p.gender) + '</b> 生2028表：100米 ' + (f.s100Score == null ? '—' : Scoring.fmtScore(f.s100Score)) + ' + 立定跳远 ' + (f.jumpScore == null ? '—' : Scoring.fmtScore(f.jumpScore)) + ' + 素质铅球 ' + (f.shotScore == null ? '—' : Scoring.fmtScore(f.shotScore)) + ' = 素质 <b>' + (f.qualitySubtotal == null ? '—' : f.qualitySubtotal) + '/180</b><br>' +
+        '专项（' + esc(sd.name) + '）得分 <b>' + (f.specialScore == null ? '—' : f.specialScore) + '/120</b> → 总分 <b style="font-size:16px;color:var(--accent-strong)">' + (f.total == null ? '—' : f.total) + '</b> / 300' +
+        (f.total != null && !f.complete ? '<div style="color:#B45309;margin-top:2px">有项目未填，当前合计仅为已填项目分之和</div>' : '') +
+      '</div></div>';
     };
-    ['#selfSpS100', '#selfSpJump', '#selfSpShot'].forEach(sel => $(sel, main).addEventListener('input', updateSpPreview));
+    ['#selfSpS100', '#selfSpJump', '#selfSpShot', '#selfSpSpecialVal'].forEach(sel => $(sel, main).addEventListener('input', updateSpPreview));
+    $('#selfSpSpecialKey', main).addEventListener('change', e => {
+      const sd = specialDef(e.target.value);
+      $('#selfSpSpecValLabel', main).textContent = sd.name + '专项成绩（' + sd.unit + '）';
+      $('#selfSpSpecValLabel', main).innerHTML = esc(sd.name) + '专项成绩（' + sd.unit + '）';
+      $('#selfSpSpecialVal', main).placeholder = sd.placeholder;
+      $('#selfSpSpecTip', main).textContent = sd.tip;
+      updateSpPreview();
+    });
     updateSpPreview();
+
     $('#selfSpDate', main).onchange = e => {
       ui.selfSpFormDate = e.target.value || todayStr();
       if (ui.selfSpFormDate.slice(0, 7) !== ui.selfCalMonth) ui.selfCalMonth = ui.selfSpFormDate.slice(0, 7);
       render();
     };
+
     $('#selfSpSaveBtn', main).onclick = () => {
       const dt = $('#selfSpDate', main).value || todayStr();
-      const s100 = Scoring.toNum($('#selfSpS100', main).value), jump = Scoring.toNum($('#selfSpJump', main).value), shot = Scoring.toNum($('#selfSpShot', main).value);
-      if (s100 === null && jump === null && shot === null) { toast('至少填写一项成绩'); return; }
-      if ((s100 !== null && s100 <= 0) || (jump !== null && jump <= 0) || (shot !== null && shot <= 0)) { toast('成绩数值请填正数，未测的项目留空'); return; }
-      const sc = Scoring.calcAll(s100, jump, shot, p.gender);
+      const v = readFormVals();
+      const s100 = Scoring.toNum(v.s100), jump = Scoring.toNum(v.jump), shot = Scoring.toNum(v.shot), specialVal = Scoring.toNum(v.specialVal);
+      if (s100 === null && jump === null && shot === null && specialVal === null) { toast('至少填写一项体育成绩或专项成绩'); return; }
+      if ([s100, jump, shot, specialVal].some(x => x !== null && x <= 0)) { toast('成绩数值请填正数，未测的项目留空'); return; }
+      if (p.gender === '女' && v.specialKey === 'triple' && specialVal !== null) { toast('三级跳远仅限男生，请改选其他专项'); return; }
+      const f = computeScoreFields({ s100, jump, shot, specialKey: v.specialKey, specialVal }, p.gender, '2028');
       const list = loadSelfSports().filter(r => r.date !== dt);
-      list.push({ id: uid(), date: dt, s100, jump, shot, total: sc.total, note: $('#selfSpNote', main).value.trim() });
+      list.push({
+        id: recOnDay && recOnDay.date === dt ? recOnDay.id : uid(),
+        date: dt, s100, jump, shot,
+        standard: '2028',
+        specialKey: f.specialKey, specialVal, specialScore: f.specialScore,
+        s100Score: f.s100Score, jumpScore: f.jumpScore, shotScore: f.shotScore,
+        qualitySubtotal: f.qualitySubtotal, total: f.total, complete: f.complete,
+        note: $('#selfSpNote', main).value.trim()
+      });
       list.sort((a, b) => b.date.localeCompare(a.date));
       lsSetJSON(SELF_SPORTS_KEY, list);
+      const np = loadProfile(); np.specialEvent = f.specialKey; lsSetJSON(PROFILE_KEY, np);
       ui.selfSpFormDate = dt;
       ui.selfCalMonth = dt.slice(0, 7);
-      syncSelfToCalc(false);
       render();
-      toast('已保存 ' + dt + ' 三项成绩');
+      toast('已保存 ' + dt + ' 体育成绩（2028标准）');
     };
+
     $$('[data-spdel]', main).forEach(b => b.onclick = () => {
       const id = b.dataset.spdel;
-      confirmBox('删除记录', '确定删除这一天的三项成绩记录吗？', '删除', true).then(ok => {
+      confirmBox('删除记录', '确定删除这一天的体育成绩记录吗？', '删除', true).then(ok => {
         if (!ok) return;
         lsSetJSON(SELF_SPORTS_KEY, loadSelfSports().filter(r => r.id !== id));
         render(); toast('已删除');
       });
     });
+  }
+
+  function renderStudentCulturePage(main) {
+    const cuAll = loadSelfCult();
+    const cuSorted = cuAll.slice().sort((a, b) => b.date.localeCompare(a.date));
+    const lastCu = cuSorted[0], prevCu = cuSorted[1];
+    let cuMax = null;
+    cuSorted.forEach(r => { if (cuMax === null || r.score > cuMax) cuMax = r.score; });
+    const cuDiff = lastCu && prevCu ? Math.round((lastCu.score - prevCu.score) * 10) / 10 : null;
+    main.innerHTML =
+      '<div class="card">' +
+        '<div class="card-title">记录文化分数</div>' +
+        '<div class="kpi-strip">' +
+          '<div class="kpi-box k-blue"><div class="k-val">' + (lastCu ? lastCu.score : '—') + '</div><div class="k-lbl">最近文化分</div></div>' +
+          '<div class="kpi-box k-green"><div class="k-val">' + (cuMax === null ? '—' : cuMax) + '</div><div class="k-lbl">最高文化分</div></div>' +
+          '<div class="kpi-box ' + (cuDiff !== null && cuDiff >= 0 ? 'k-green' : 'k-amber') + '"><div class="k-val" style="font-size:18px">' + (cuDiff === null ? '—' : (cuDiff >= 0 ? '+' : '') + cuDiff) + '</div><div class="k-lbl">较上次变化</div></div>' +
+        '</div>' +
+        '<label class="field-label">考试名称（如高三一模、二模）</label><input type="text" id="selfCuLabel" placeholder="如：高三第二次模拟">' +
+        '<div class="mt8"><label class="field-label">考试日期</label><input type="date" id="selfCuDate" value="' + todayStr() + '"></div>' +
+        '<div class="mt8"><label class="field-label">文化总分（满分750）</label><input type="text" inputmode="decimal" id="selfCuScore" placeholder="如 435"></div>' +
+        '<button type="button" class="btn btn-primary btn-block mt8" id="selfCuSaveBtn">保存文化成绩</button>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-title">文化成绩记录</div>' +
+        (cuSorted.length ? cuSorted.slice(0, 50).map(r =>
+          '<div class="self-hist-row"><div class="grow"><b>' + esc(r.date) + '</b> · ' + esc(r.label || '文化考试') + '</div>' +
+            '<span class="d-badge b-blue">' + r.score + ' 分</span>' +
+            '<button type="button" class="btn btn-sm btn-light" data-cudel="' + esc(r.id) + '" style="color:var(--red);padding:4px 8px">删</button></div>'
+        ).join('') : '<p class="hint" style="margin:0">还没有文化成绩记录，在上方填写保存。</p>') +
+      '</div>';
 
     $('#selfCuSaveBtn', main).onclick = () => {
       const score = Scoring.toNum($('#selfCuScore', main).value);
@@ -4175,9 +4671,6 @@
       list.push({ id: uid(), date: dt, score: Math.round(score * 10) / 10, label });
       list.sort((a, b) => b.date.localeCompare(a.date));
       lsSetJSON(SELF_CULT_KEY, list);
-      ui.calc.targetCult = String(Math.round(score * 10) / 10);
-      ui.calc.culture = String(Math.round(score * 10) / 10);
-      saveCalcState();
       render();
       toast('文化成绩已保存');
     };
