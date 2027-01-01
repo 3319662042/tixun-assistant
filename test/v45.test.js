@@ -128,7 +128,7 @@ setTimeout(() => {
     // 关于页显示当前版本 v4.6（并保留 v4.5 更新日志）
     w4.document.querySelector('#headerSettingsBtn').click();
     w4.document.querySelector('#setTabAbout').click();
-    assert(w4.document.querySelector('#appMain').textContent.includes('体训助手 v4.7') && w4.document.querySelector('#appMain').textContent.includes('v4.7 更新'), 'About page shows v4.7 title and keeps changelog');
+    assert(w4.document.querySelector('#appMain').textContent.includes('体训助手 v4.8') && w4.document.querySelector('#appMain').textContent.includes('v4.8 更新'), 'About page shows v4.7 title and keeps changelog');
 
     console.log('v4.5 coach-calc-removal & sticky-attendance-class tests passed.');
     process.exit(0);

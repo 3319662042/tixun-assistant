@@ -1,6 +1,6 @@
 {
   "name": "tixun-assistant",
-  "version": "4.7.0",
+  "version": "4.8.0",
   "private": true,
   "description": "体训助手 - 三项成绩记录与体育课点名（离线安卓版）",
   "scripts": {
